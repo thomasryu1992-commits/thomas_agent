@@ -298,7 +298,8 @@ def _median(values: Sequence[float | None]) -> float | None:
 def reading(null: Mapping[str, Any], chunks: Sequence[Mapping[str, Any]], *, sizes: Sequence[float] = SIZES) -> dict[str, Any]:
     """The chunks together: per noise kind and size, the seeds that reach (the three targets and p under
     :data:`P_LINE`), the doors (size-0 false alarms inside the range of the matching null half; the plant took), the
-    bracket around :data:`REACH_SHARE`, and the registered outcome when every door passes."""
+    bracket around :data:`REACH_SHARE`, and the registered outcome when every door passes. When a door does not
+    pass, only the doors' own values are returned."""
     form, books = null.get("form"), null.get("books") or {}
     if form not in FORMS or len(books) != NULLS or any(b.get("annual_sharpe") is None for b in books.values()):
         raise ValueError(f"the null file must hold {NULLS} measured books in one of the registered forms")
@@ -348,10 +349,17 @@ def reading(null: Mapping[str, Any], chunks: Sequence[Mapping[str, Any]], *, siz
                     "median_max_drawdown": _median([b.get("max_drawdown") for b in books.values()]),
                     "median_stood_share": _median([b.get("stood_share") for b in books.values()])}
     doors = all(k["false_alarms_within"] and k["plant_took"] for k in kinds.values())
-    outcome = None
-    if doors:
-        outcome = ("weekly_noise_reaches" if kinds["week"]["reaches_line"]
-                   else "fixed_noise_only" if kinds["fixed"]["reaches_line"] else "neither_reaches")
+    if not doors:
+        # A door did not pass: nothing is read (section 214.4), so only the doors' own values leave this function.
+        # The first run printed every size's reach and returns on a refusal, and they were seen (section 216.4).
+        took = {kind: {"false_alarms": k["false_alarms"], "false_alarms_range": k["false_alarms_range"],
+                       "false_alarms_within": k["false_alarms_within"], "plant_took": k["plant_took"],
+                       "took": {size: {"median_rank_correlation": row["median_rank_correlation"], "long_high": row["long_high"]}
+                                for size, row in k["sizes"].items()}}
+                for kind, k in kinds.items()}
+        return {"form": form, "seeds": SEEDS, "kinds": took, "doors_pass": False, "outcome": None}
+    outcome = ("weekly_noise_reaches" if kinds["week"]["reaches_line"]
+               else "fixed_noise_only" if kinds["fixed"]["reaches_line"] else "neither_reaches")
     return {"form": form, "seeds": SEEDS, "reach_share": REACH_SHARE, "reach_size": REACH_SIZE, "kinds": kinds,
             "null": null_summary, "doors_pass": doors, "outcome": outcome,
             "form_binds_on_drawdown": deep > NULL_DRAWDOWN_SHARE * len(books)}

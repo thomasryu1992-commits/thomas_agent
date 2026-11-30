@@ -224,6 +224,9 @@ def test_the_reading_routes_by_the_registered_line_only_when_every_door_passes()
     assert td.reading(_null(), _chunks(fixed_from=0.13))["outcome"] == "neither_reaches"
     missed = td.reading(_null(), _chunks(landed=0.5))
     assert not missed["doors_pass"] and missed["outcome"] is None, "the plant did not take: nothing is routed"
+    assert "null" not in missed and "form_binds_on_drawdown" not in missed, "a refused reading carries the doors only"
+    assert set(missed["kinds"]["fixed"]) == {"false_alarms", "false_alarms_range", "false_alarms_within", "plant_took", "took"}
+    assert set(missed["kinds"]["fixed"]["took"]["0.2"]) == {"median_rank_correlation", "long_high"}, "no reach, no return"
     assert td.reading(_null(deep=200), _chunks())["form_binds_on_drawdown"], "two thirds of the null past the drawdown line"
     assert not fixed_only["form_binds_on_drawdown"] and fixed_only["null"]["past_drawdown_line"] == 0
     chunks = _chunks()
@@ -323,8 +326,10 @@ def test_the_four_commands_run_end_to_end_and_each_output_feeds_the_next(monkeyp
         assert all(r["p"] is not None and r["kind"] == kind for r in chunk["rows"])
         records.append(str(tmp_path / f"{kind}.json"))
     code, read = run("reading", "--null", str(tmp_path / "null.json"), "--records", ",".join(records), to="reading.json")
-    assert code in (td.EXIT_OK, td.EXIT_BLOCKED) and set(read["kinds"]) == set(td.KINDS) and read["null"]["books"] == len(names)
-    assert read["kinds"]["fixed"]["sizes"]["0.2"]["median_rank_correlation"] > 0.1, "the planted size shows in the rank correlation"
+    assert code in (td.EXIT_OK, td.EXIT_BLOCKED) and set(read["kinds"]) == set(td.KINDS)
+    rows = read["kinds"]["fixed"]["sizes" if read["doors_pass"] else "took"]
+    assert rows["0.2"]["median_rank_correlation"] > 0.1, "the planted size shows in the rank correlation"
+    assert code == (td.EXIT_OK if read["doors_pass"] else td.EXIT_BLOCKED) and ("null" in read) == read["doors_pass"]
     moved = tmp_path / "moved.json"
     moved.write_text(json.dumps({"top10": {"2021-09-01": ["X"] * 10}}), encoding="utf-8")
     code, stopped = run("counts", "--members", str(moved), to="stopped.json")
