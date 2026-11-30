@@ -181,7 +181,8 @@ def book(read: lab.Variable, direction: Direction) -> Callable[..., dict[str, fl
 # --- L8: the risk-matched book -------------------------------------------------------------------------------------
 
 def risk_weights(values: Mapping[str, float], vols: Mapping[str, float], betas: Mapping[str, float],
-                 *, long_high: bool, funding: Mapping[str, float | None] | None = None) -> dict[str, float]:
+                 *, long_high: bool, funding: Mapping[str, float | None] | None = None,
+                 min_names: int | None = None, min_side: int | None = None) -> dict[str, float]:
     """L1's sides with each coin's score divided by its volatility, so a wild coin carries no more risk than a quiet
     one; then the book's leftover sensitivity to Bitcoin is offset with a Bitcoin position. Coins without a
     volatility or a beta are not held.
@@ -190,9 +191,12 @@ def risk_weights(values: Mapping[str, float], vols: Mapping[str, float], betas: 
     holding it there would pay more than :data:`FUNDING_FLOOR` a week at that rate — a long in a coin with high
     positive funding, a short in one with deeply negative funding. Ranks are taken before the filter, so leaving a
     coin out does not move another across the middle; a side left with under :data:`MIN_SIDE` coins makes the book
-    flat."""
+    flat.
+
+    ``min_names`` and ``min_side`` stand in for :data:`signal_lab.MIN_NAMES` and :data:`MIN_SIDE` on a tier too small
+    for them (``top10_door``, section 215); left out, every recorded book is built as it always was."""
     usable = {s: v for s, v in values.items() if vols.get(s) and betas.get(s) is not None}
-    if len(usable) < lab.MIN_NAMES:
+    if len(usable) < (lab.MIN_NAMES if min_names is None else min_names):
         return {}
     order = sorted(usable, key=lambda s: (usable[s], s))
     middle = (len(order) + 1) / 2
@@ -202,7 +206,8 @@ def risk_weights(values: Mapping[str, float], vols: Mapping[str, float], betas: 
             rate = funding.get(symbol)
             return rate is not None and (rate if score > 0 else -rate) > FUNDING_FLOOR
         scores = {s: v for s, v in scores.items() if v == 0 or not pays(s, v)}
-        if min(sum(1 for v in scores.values() if v > 0), sum(1 for v in scores.values() if v < 0)) < MIN_SIDE:
+        if min(sum(1 for v in scores.values() if v > 0),
+               sum(1 for v in scores.values() if v < 0)) < (MIN_SIDE if min_side is None else min_side):
             return {}
     longs = _capped({s: v for s, v in scores.items() if v > 0})
     shorts = _capped({s: -v for s, v in scores.items() if v < 0})
@@ -212,9 +217,11 @@ def risk_weights(values: Mapping[str, float], vols: Mapping[str, float], betas: 
     return weights
 
 
-def risk_book(read: lab.Variable, direction: Direction, *, funding_aware: bool = False) -> Callable[..., dict[str, float]]:
+def risk_book(read: lab.Variable, direction: Direction, *, funding_aware: bool = False,
+              min_names: int | None = None, min_side: int | None = None) -> Callable[..., dict[str, float]]:
     """A weigher for L8, and with ``funding_aware`` for L9: the 30-day volatility, the 30-day beta to Bitcoin and
-    (L9) the last seven days' funding are read at the decision."""
+    (L9) the last seven days' funding are read at the decision. ``min_names`` and ``min_side`` are
+    :func:`risk_weights`'s."""
     def weights(market: xsb.Market, members: Sequence[str], day: date, signal: str,
                 *, seed: str | None = None) -> dict[str, float]:
         way = direction(day)
@@ -224,7 +231,8 @@ def risk_book(read: lab.Variable, direction: Direction, *, funding_aware: bool =
         vols = {s: bs.FEATURES["vol"](market, s, day, lab.LOOKBACK) for s in values}
         betas = {s: (1.0 if s == HEDGE else bs.FEATURES["beta"](market, s, day, lab.LOOKBACK)) for s in values}
         funding = {s: xsb.trailing_funding(market, s, day, 7) for s in values} if funding_aware else None
-        return risk_weights(values, vols, betas, long_high=way > 0, funding=funding)
+        return risk_weights(values, vols, betas, long_high=way > 0, funding=funding,
+                            min_names=min_names, min_side=min_side)
     return weights
 
 
@@ -397,11 +405,14 @@ def stability(years_total_pct: Mapping[str, float]) -> dict[str, Any]:
 
 
 def measure(market: xsb.Market, weigher: Callable[..., dict[str, float]], span: tuple[date, date] = SPAN,
-            *, simulate: Callable[..., Any] = xsb.simulate, cadence: str = bs.CADENCE) -> dict[str, Any]:
+            *, simulate: Callable[..., Any] = xsb.simulate, cadence: str = bs.CADENCE,
+            monthly: Mapping[date, Sequence[str]] | None = None) -> dict[str, Any]:
     """One book over the span, net of the engine's costs and funding: rung 2 (the entry rule) and rung 3.
-    ``cadence`` names the engine signal whose decision days are used (weekly unless a book says otherwise)."""
+    ``cadence`` names the engine signal whose decision days are used (weekly unless a book says otherwise).
+    ``monthly`` gives the members by month for a tier of its own (``top10_door``); left out, it is the top thirty."""
     start, end = span
-    sim = simulate(market, cadence, monthly_members(market, span), start=start, end=end, weigher=weigher)
+    members = monthly_members(market, span) if monthly is None else monthly
+    sim = simulate(market, cadence, members, start=start, end=end, weigher=weigher)
     sharpe, values = bs.annual_sharpe(sim["daily"], start, end)
     report: dict[str, Any] = {"annual_sharpe": sharpe, "sum_pct": round(sum(values) * 100, 2), "months": len(values)}
     report["total_position_annual_pct"] = bs.total_position_annual_pct(report["sum_pct"], report["months"])
