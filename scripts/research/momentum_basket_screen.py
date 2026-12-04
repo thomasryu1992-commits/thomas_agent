@@ -46,7 +46,7 @@ import argparse
 import json
 import statistics
 import sys
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -177,7 +177,7 @@ def read_month_asks(archive: Path) -> dict[str, tuple[date, int]]:
     out: dict[str, tuple[date, int]] = {}
     for month, entry in items:
         try:
-            asked = datetime.fromisoformat(entry["asked_at"].replace("Z", "+00:00")).astimezone(timezone.utc).date()
+            asked = timeutil.parse_iso(entry["asked_at"]).astimezone(timezone.utc).date()   # no offset: refused
             missing = entry["missing"]
         except (KeyError, TypeError, ValueError, AttributeError):
             continue

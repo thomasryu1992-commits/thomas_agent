@@ -331,6 +331,7 @@ def test_the_record_is_read_as_utc_days_and_an_unreadable_one_is_no_record(tmp_p
         "2027-01": {"asked_at": "2027-02-07T00:30:00+02:00", "missing": 1},     # still the 6th in UTC
         "2027-02": {"asked_at": "2027-03-09T10:00:00Z"},                         # no count of what was left
         "2027-03": {"asked_at": "the ninth", "missing": 0},
+        "2027-06": {"asked_at": "2027-07-09T10:00:00", "missing": 0},           # no offset: whose clock?
         "2027-04": {"asked_at": "2027-05-09T10:00:00Z", "missing": True},
         "2027-05": "2027-06-09"}}))
     assert mb.read_month_asks(tmp_path) == {"2026-12": (date(2027, 1, 7), 0), "2027-01": (date(2027, 2, 6), 1)}

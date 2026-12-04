@@ -22,7 +22,8 @@ the window's last month — must have been asked of the archive again on or afte
 dates), with every listed file fetched. Otherwise `NOT_YET`, naming the month and the date. No record, or one that
 cannot be read, is `NOT_YET`; there is no excuse path. The refresh writes the record (`month_asks.json`, beside the
 contract types) when its all-perps kline step ends: when it asked, and how many files it kept, already had, and
-found listed but could not fetch. Only a month's latest ask is kept.
+found listed but could not fetch. Only a month's latest ask is kept. The stamp goes through `timeutil.format_iso` and is
+read back with `timeutil.parse_iso` (a stamp without an offset is refused), the repo's one UTC format.
 
 **Two values are Claude's picks**, stated to Thomas before he answered: seven days (one month of evidence), and
 that a late ask counts even if it fetched new files then (the run on the 2nd is usually partial, so the run a week
@@ -52,6 +53,6 @@ the month ended (the same command; present files are skipped). The `at` jobs que
 (the 2nd and the 9th, and 2027-01-07 for 2026-12). If this change reaches `main` after 2027-01-07, 2026-12 needs one
 more run for its record.
 
-**Tests.** 19 added across the four files; they call the screens and the refresh. 20 of 21 hand-applied mutations
+**Tests.** 19 added across the four files; they call the screens and the refresh. 21 of 22 hand-applied mutations
 are caught; the one left is behaviour-equivalent (without the missing count in the summary line nothing is recorded
 either way).

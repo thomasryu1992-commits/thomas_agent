@@ -58,6 +58,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from runtime.mvp_runtime import timeutil  # noqa: E402
 from runtime.mvp_runtime.cli_common import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE  # noqa: E402
 from scripts.research import cross_section_basket as xsb  # noqa: E402
 from scripts.research import funding_basis as fb  # noqa: E402
@@ -179,7 +180,7 @@ class Refresh:
                 record = {xsb.KLINES_KIND: {}}
             symbols, kept, present, missing = (int(n) for n in counts.groups())
             record[xsb.KLINES_KIND][self.month] = {
-                "asked_at": self.now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "asked_at": timeutil.format_iso(self.now()),      # UTC, whatever offset the clock carries
                 "symbols": symbols, "kept": kept, "present": present, "missing": missing}
             partial = path.with_suffix(path.suffix + ".part")
             partial.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
