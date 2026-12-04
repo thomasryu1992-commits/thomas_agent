@@ -11,7 +11,9 @@ import pytest
 
 from scripts.research import funding_basis as fb
 from scripts.research import funding_basis_refresh as rf
+from scripts.research import cross_section_basket as xsb
 from scripts.research import funding_basis_v02 as v
+from scripts.research import momentum_basket_screen as mbs
 from scripts.research import premium_convergence as pc
 
 MONTH = "2026-11"
@@ -202,3 +204,110 @@ def test_an_archive_hole_in_the_month_is_reported(cache: Path, monkeypatch: pyte
     assert job.execute() == rf.EXIT_OK                                     # a warning, not a halt
     assert job.holes == [hole]
     assert any(line.startswith("WARNING archive holes in 2026-11: 2026-11-12") for line in said)
+
+
+# --- the record of each month's ask (the basket screens' asked-again rule, added 2026-12-04) ---------------
+
+SUMMARY = "klines-1d: 4 symbols, kept 3, already present 1, missing 0"
+
+
+class Counted(Fake):
+    """The archive tool's own summary line for the all-perps kline step; ``ok`` for every other archive step."""
+
+    def __init__(self, line: str = SUMMARY) -> None:
+        super().__init__()
+        self.line = line
+
+    def __call__(self, argv: list[str]) -> tuple[int, str]:
+        answer = super().__call__(argv)
+        if "fetch-monthly" in argv and "klines-1d" in argv and "--symbols" not in argv:
+            return 0, self.line
+        return answer
+
+
+def _asks(cache: Path) -> dict:
+    return json.loads((cache / "archive" / mbs.ASKS_FILENAME).read_text())
+
+
+def test_the_all_perps_kline_step_records_when_the_month_was_asked_and_what_came_back(cache: Path) -> None:
+    job, _ = _job(cache, Counted())
+    assert job.execute() == rf.EXIT_OK
+    assert _asks(cache) == {xsb.KLINES_KIND: {MONTH: {
+        "asked_at": "2026-12-02T12:00:00Z", "symbols": 4, "kept": 3, "present": 1, "missing": 0}}}
+    assert mbs.read_month_asks(cache / "archive") == {MONTH: (date(2026, 12, 2), 0)}    # what the screens read
+    assert not list((cache / "archive").glob("*.part"))
+
+
+def test_a_rerun_replaces_the_months_ask_and_keeps_the_other_months(cache: Path) -> None:
+    job, _ = _job(cache, Counted())
+    assert job.execute() == rf.EXIT_OK
+    later = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    again, _ = _job(cache, Counted("klines-1d: 4 symbols, kept 0, already present 4, missing 1"), now=later)
+    assert again.execute() == rf.EXIT_OK
+    other = rf.Refresh(month="2026-10", cache=cache, run=Counted(), now=lambda: later, sleep=lambda _s: None,
+                       say=lambda _line: None)
+    other.record_ask(SUMMARY)
+    record = _asks(cache)[xsb.KLINES_KIND]
+    assert record[MONTH] == {"asked_at": "2026-12-09T10:00:00Z", "symbols": 4, "kept": 0, "present": 4, "missing": 1}
+    assert sorted(record) == ["2026-10", MONTH]
+
+
+def test_the_ask_is_stamped_in_utc_whatever_the_hosts_clock_says(cache: Path) -> None:
+    from datetime import timedelta
+
+    seoul = timezone(timedelta(hours=9))
+    job, _ = _job(cache, Counted(), now=datetime(2026, 12, 7, 3, 0, 5, tzinfo=seoul))    # still the 6th in UTC
+    job.record_ask(SUMMARY)
+    assert _asks(cache)[xsb.KLINES_KIND][MONTH]["asked_at"] == "2026-12-06T18:00:05Z"
+    assert mbs.read_month_asks(cache / "archive")[MONTH] == (date(2026, 12, 6), 0)       # a day short of the 7th
+
+
+def test_only_the_all_perps_kline_step_is_an_ask(cache: Path) -> None:
+    class SpotAndFundingCounted(Fake):                              # counts on every archive step but that one
+        def __call__(self, argv: list[str]) -> tuple[int, str]:
+            answer = super().__call__(argv)
+            if "fetch-monthly" in argv and ("--symbols" in argv or "klines-1d" not in argv):
+                return 0, "fundingRate: 9 symbols, kept 9, already present 0, missing 0"
+            return answer
+
+    said: list[str] = []
+    job, _ = _job(cache, SpotAndFundingCounted())
+    job.say = said.append
+    assert job.execute() == rf.EXIT_OK
+    assert not (cache / "archive" / mbs.ASKS_FILENAME).exists()     # "ok" carries no counts: nothing is recorded
+    assert any(line.startswith("WARNING the ask of 2026-11 was not recorded") for line in said)
+
+
+@pytest.mark.parametrize("line", ["ok", "klines-1d: 4 symbols, kept 3, already present 1", ""])
+def test_a_summary_without_every_count_records_nothing_and_the_fetch_goes_on(cache: Path, line: str) -> None:
+    said: list[str] = []
+    fake = Counted(line)
+    job, _ = _job(cache, fake)
+    job.say = said.append
+    assert job.execute() == rf.EXIT_OK
+    assert not (cache / "archive" / mbs.ASKS_FILENAME).exists()
+    assert sum("was not recorded" in s for s in said) == 1
+    assert fake.calls[-1] == [*rf.SPREAD_COVERAGE, "--cache", str(cache)]       # every later step still ran
+
+
+def test_a_record_that_cannot_be_written_never_stops_the_fetch(cache: Path) -> None:
+    (cache / "archive" / mbs.ASKS_FILENAME).mkdir()                 # a directory where the file goes
+    said: list[str] = []
+    fake = Counted()
+    job, _ = _job(cache, fake)
+    job.say = said.append
+    assert job.execute() == rf.EXIT_OK
+    assert sum("was not recorded" in s for s in said) == 1
+    assert fake.calls[-1] == [*rf.SPREAD_COVERAGE, "--cache", str(cache)]
+    assert mbs.read_month_asks(cache / "archive") == {}             # so the screens keep the month at NOT_YET
+
+
+@pytest.mark.parametrize("damaged", ["not json", "[1, 2]", json.dumps({"klines-1d": "x"})])
+def test_a_damaged_record_is_started_again_and_this_months_ask_is_kept(cache: Path, damaged: str) -> None:
+    (cache / "archive" / mbs.ASKS_FILENAME).write_text(damaged)
+    said: list[str] = []
+    job, _ = _job(cache, Counted())
+    job.say = said.append
+    assert job.execute() == rf.EXIT_OK
+    assert mbs.read_month_asks(cache / "archive") == {MONTH: (date(2026, 12, 2), 0)}
+    assert sum("is started again" in line for line in said) == 1     # the earlier months are named as lost

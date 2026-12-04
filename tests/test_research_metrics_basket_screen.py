@@ -49,8 +49,15 @@ def _market(*, crowded_lose: bool = True, last: date = W1):
     return market, daily
 
 
+def _asked(**change) -> dict[str, tuple[date, int]]:
+    """Every month the screen reads, asked again on the first day that counts, every listed file fetched."""
+    asks = {m.strftime("%Y-%m"): (sn._month_end(m) + timedelta(days=mbs.ASK_LAG_DAYS), 0)
+            for m in mbs.months_read(W0, W1)}
+    return {**asks, **change}
+
+
 def _screen(market, daily, **described):
-    described = {"absent": set(), "funding_months": set(), "refreshed_through": W1, **described}
+    described = {"absent": set(), "funding_months": set(), "refreshed_through": W1, "asks": _asked(), **described}
     return sn.screen(market, daily, **described)
 
 
@@ -202,6 +209,44 @@ def test_the_split_is_shown_and_never_moves_the_verdict(monkeypatch):
     assert again["strategies"] == report["strategies"] and "unavailable" in again["shown_only"]["split"]
     flat = json.dumps(report["strategies"]).lower() + " ".join(report["shown_only"])
     assert "sharpe" not in flat and "pass" not in flat
+
+
+def test_every_month_read_must_have_been_asked_again_a_week_after_it_ended():
+    # Added 2026-12-04, before the window opened; the rule is the momentum basket screen's (one owner).
+    assert [m.strftime("%Y-%m") for m in mbs.months_read(W0, W1)] == [
+        "2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"]      # January ranks February's universe
+    market, daily = _market()
+    for nothing in (None, {}):
+        report = _screen(market, daily, asks=nothing)
+        assert report["status"] == sn.NOT_YET and len(report["short"]) == 6
+        assert report["short"][0] == "klines 2027-01: not asked again on or after 2027-02-07 (last asked None)"
+        assert not {"strategies", "shown_only", "universe_hash", "excused"} & set(report)
+    bare = sn.screen(market, daily, absent=set(), funding_months=set(), refreshed_through=W1)
+    assert bare["status"] == sn.NOT_YET                              # the default is no record, never an excuse
+    early = _screen(market, daily, asks=_asked(**{"2027-06": (date(2027, 7, 6), 0)}))
+    assert early["short"] == ["klines 2027-06: not asked again on or after 2027-07-07 (last asked 2027-07-06)"]
+    left = _screen(market, daily, asks=_asked(**{"2027-01": (date(2027, 2, 9), 3)}))
+    assert left["short"] == ["klines 2027-01: 3 listed file(s) not fetched"]
+    assert _screen(market, daily)["status"] == sn.JUDGED
+    plan = sn.coverage(market, daily, W0, W1, absent=set(), funding_months=set(), refreshed_through=W1)
+    assert len(plan["short"]) == 6 and plan["excused"] == {}
+
+
+def test_plan_reads_the_record_beside_the_contract_types(monkeypatch, tmp_path, capsys):
+    market, daily = _market()
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    monkeypatch.setattr(sn.xsb, "read_contract_types", lambda _archive: ({}, "2027-07-10T00:00:00Z"))
+    monkeypatch.setattr(sn.xsb, "load_market", lambda _archive: market)
+    monkeypatch.setattr(sn.ms, "load_daily", lambda _cache: daily)
+    monkeypatch.setattr(sn, "read_refreshed_through", lambda _cache: W1)
+    assert sn.main(["plan", "--cache", str(tmp_path)]) == sn.EXIT_OK
+    assert len(json.loads(capsys.readouterr().out)["short"]) == 6
+    (archive / mbs.ASKS_FILENAME).write_text(json.dumps({xsb.KLINES_KIND: {
+        month: {"asked_at": f"{day.isoformat()}T10:00:00Z", "missing": missing}
+        for month, (day, missing) in _asked().items()}}))
+    assert sn.main(["plan", "--cache", str(tmp_path)]) == sn.EXIT_OK
+    assert json.loads(capsys.readouterr().out)["short"] == []
 
 
 def test_it_refuses_outside_the_sandbox_and_refresh_refuses_inside(monkeypatch, capsys, tmp_path):

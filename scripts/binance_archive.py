@@ -558,7 +558,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         kept = sum(t["kept"] for t in counts.values())
         present = sum(t["present"] for t in counts.values())
-        print(f"{args.kind}: {len(counts)} symbols, kept {kept}, already present {present}")
+        missing = sum(t["missing"] for t in counts.values())     # listed, yet the archive served no file
+        print(f"{args.kind}: {len(counts)} symbols, kept {kept}, already present {present}, missing {missing}")
         return 0
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
     if args.command == "fetch":
