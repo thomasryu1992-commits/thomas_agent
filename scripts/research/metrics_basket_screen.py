@@ -19,7 +19,11 @@ locked spans were each read once (``METRICS_BASKET_SEARCH_V0.1``), and no day be
   4. every day a member has a bar, from :data:`LOOKBACK_DAYS` before its month to the month's end, needs a built
      daily metrics row, unless the archive was asked and does not serve that day (``missing.json``), else
      ``NOT_YET``; and those excused days must have been asked again after the window closed (``refresh`` records
-     it), because a day asked before the archive publishes it would otherwise stay excused for good.
+     it), because a day asked before the archive publishes it would otherwise stay excused for good;
+  5. every month the screen reads, from the month that ranks February's universe through the window's last
+     month, must have been asked of the archive again on or after its last day plus a week, with every listed
+     file fetched, else ``NOT_YET`` (``momentum_basket_screen.asks_shortfall``, the one owner; added 2026-12-04,
+     before the window opened: a perp whose month file is not on disk yet reads as a delisted coin).
 - **Shown, never judged:** the mean of eight seeded random baskets and the split the diagnostic fixed (price,
   funding and cost by side, by settlements a day, by coin). No variant strategy is computed.
 - **Commands:** ``run`` (sandbox only), ``plan`` (what is short; symbols and dates only), ``refresh`` (host: the
@@ -72,7 +76,8 @@ def _month_end(first: date) -> date:
     return date(first.year + (first.month == 12), first.month % 12 + 1, 1) - timedelta(days=1)
 
 
-def _klines_short(market: xsb.Market, start: date, end: date) -> list[str]:
+def _klines_short(market: xsb.Market, start: date, end: date,
+                  asks: Mapping[str, tuple[date, int]] | None = None) -> list[str]:
     short: list[str] = []
     last = max((max(bars) for bars in market.bars.values() if bars), default=None)
     if last is None or last < end:
@@ -82,16 +87,18 @@ def _klines_short(market: xsb.Market, start: date, end: date) -> list[str]:
         alive = sum(1 for bars in market.bars.values() if any(first <= d <= through for d in bars))
         if alive < TOP_N:
             short.append(f"klines {first:%Y-%m}: {alive} perps")
-    return short
+    return short + mbs.asks_shortfall(asks, start, end)     # one owner for the asked-again rule, as for funding
 
 
 def coverage(market: xsb.Market, daily: ms.Daily, start: date, end: date, *, absent: set[str],
-             funding_months: set[tuple[str, str]], refreshed_through: date | None) -> dict[str, Any]:
+             funding_months: set[tuple[str, str]], refreshed_through: date | None,
+             asks: Mapping[str, tuple[date, int]] | None = None) -> dict[str, Any]:
     """``{"short": [...], "excused": {...}}``: what the cache still lacks, as symbols, months and counts only.
 
     ``absent`` is the names the metrics archive does not serve, ``funding_months`` the ``(symbol, "YYYY-MM")``
-    funding files on disk, ``refreshed_through`` the last day whose excused files were asked again."""
-    short = _klines_short(market, start, end)
+    funding files on disk, ``refreshed_through`` the last day whose excused files were asked again, ``asks`` the
+    record of when each month's klines were last asked for (none: no month was asked again)."""
+    short = _klines_short(market, start, end, asks)
     if short:
         return {"short": short, "excused": {}}             # the universe cannot be named before the klines are there
     monthly = universes(market, start, end)
@@ -126,13 +133,13 @@ def _split(market: xsb.Market, start: date, end: date) -> dict[str, Any]:
 
 
 def screen(market: xsb.Market, daily: ms.Daily, *, absent: set[str], funding_months: set[tuple[str, str]],
-           refreshed_through: date | None) -> dict[str, Any]:
+           refreshed_through: date | None, asks: Mapping[str, tuple[date, int]] | None = None) -> dict[str, Any]:
     """The report. ``NOT_YET`` carries only what is short; ``JUDGED`` carries the verdict."""
     start, end = SCREEN_WINDOW
     head = {"spec": SPEC, "model": MODEL, "top_n": TOP_N, "window": [start.isoformat(), end.isoformat()],
             "strategies_screened": [STRATEGY], "definition": ms.CANDIDATES[STRATEGY].as_dict()}
     covered = coverage(market, daily, start, end, absent=absent, funding_months=funding_months,
-                       refreshed_through=refreshed_through)
+                       refreshed_through=refreshed_through, asks=asks)
     if covered["short"]:
         return {**head, "status": NOT_YET, "short": covered["short"]}
     gaps = mbs.holes(market, start, end)
@@ -267,7 +274,7 @@ def main(argv: list[str] | None = None, *, today: date | None = None) -> int:
     market.contract_types = snapshot[0]
     daily = ms.load_daily(cache)
     described = {"absent": read_absent(cache), "funding_months": read_funding_months(archive),
-                 "refreshed_through": read_refreshed_through(cache)}
+                 "refreshed_through": read_refreshed_through(cache), "asks": mbs.read_month_asks(archive)}
     start, end = SCREEN_WINDOW
     if args.command == "plan":
         covered = coverage(market, daily, start, end, **described)

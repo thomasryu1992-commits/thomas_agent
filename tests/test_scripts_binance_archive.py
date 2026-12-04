@@ -266,6 +266,15 @@ def test_the_spot_archive_is_listed_and_fetched_from_its_own_prefix_and_holds_no
                     "--start", "2018-01-01", "--end", "2018-02-01", "--dest", "/nonexistent"]) == 2
 
 
+def test_the_monthly_summary_counts_the_listed_files_the_archive_did_not_serve(tmp_path, monkeypatch, capsys):
+    # funding_basis_refresh records this line as the month's ask; "missing" is what kept + present leave out.
+    counts = {"AAAUSDT": {"kept": 2, "present": 1, "missing": 0}, "BBBUSDT": {"kept": 0, "present": 3, "missing": 2}}
+    monkeypatch.setattr(ba, "fetch_monthly", lambda *a, **k: counts)
+    assert ba.main(["fetch-monthly", "--kind", "klines-1d", "--symbols", "AAAUSDT,BBBUSDT",
+                    "--start", "2026-11-01", "--end", "2026-11-30", "--dest", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "klines-1d: 2 symbols, kept 2, already present 4, missing 2"
+
+
 def test_hourly_klines_are_a_monthly_kind_from_the_same_bucket_under_their_own_folder(tmp_path):
     assert ba.monthly_folder("klines-1h", "BTCUSDT") == "data/futures/um/monthly/klines/BTCUSDT/1h/"
     assert ba.monthly_folder("klines-1d", "BTCUSDT") == "data/futures/um/monthly/klines/BTCUSDT/1d/", "daily is unchanged"
