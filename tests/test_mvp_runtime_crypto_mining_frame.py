@@ -20,7 +20,7 @@ import pytest
 
 from runtime.mvp_runtime.crypto import template_space
 from runtime.mvp_runtime.crypto.feed_assembly import attach_mining_legs
-from runtime.mvp_runtime.crypto.features import latest_feature_row
+from runtime.mvp_runtime.crypto.features import build_feature_rows, latest_feature_row
 from runtime.mvp_runtime.crypto.market_data import (
     MockMarketDataCollector,
     collect_market_data,
@@ -86,6 +86,23 @@ def test_attach_mining_legs_supplies_every_reachable_mintable_column():
     attach_mining_legs(snapshot, collector=collector, timeframe="1h", now=NOW)
     missing = (set(template_space.NUMERIC_FEATURES) - _supplied(snapshot)) - _UNREACHABLE_WITH_A_MOCK
     assert not missing, f"mining frame cannot supply mintable columns: {sorted(missing)}"
+
+
+@pytest.mark.parametrize("timeframe", ["1h", "4h", "1d"])
+def test_the_mocks_own_bars_feed_every_swing_fed_column(timeframe):
+    """Until 2026-11-26 the mock's highs tied at every peak, a tie is no swing, and these columns were
+    empty on its bars: this test used to pin that emptiness and the test above untied the bars by hand.
+    The mock's wicks are each bar's own now, so on its own bars, at every timeframe the structure
+    families mint at, a level is broken, an order block and a gap are touched, a leg is retraced."""
+    snapshot, collector = _bare(timeframe)
+    attach_mining_legs(snapshot, collector=collector, timeframe=timeframe, now=NOW)
+    rows = build_feature_rows(snapshot)
+    for column in ("structure_break_atr", "fvg_touch_size_atr", "order_block_touch_size_atr", "fib_touch_ratio"):
+        values = [row[column] for row in rows]
+        assert values[-1] is not None, (timeframe, column)
+        assert sum(1 for value in values if value not in (None, 0.0)) >= 3, (timeframe, column)
+    labels = {str(row["structure_break"]) for row in rows}
+    assert any(label.startswith("BOS_") for label in labels) and any(label.startswith("CHOCH_") for label in labels)
 
 
 def test_each_leg_is_load_bearing():

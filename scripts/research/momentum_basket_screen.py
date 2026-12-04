@@ -28,6 +28,14 @@ writes nothing, and it reads no day before the window as a result: the past was 
      Amended 2026-11-11, before the window opened (``MOMENTUM_BASKET_V0.1`` "수정"): the rule as first registered
      asked for a settlement on every day with a bar, so a member delisted inside the window held it at ``NOT_YET``
      for good. ``metrics_basket_screen`` uses this same function.
+  4. every month the screen reads — from the month whose last 30 days rank the first basket's universe through
+     the window's last month (:func:`months_read`) — must have been asked of the archive again on or after its
+     last day plus :data:`ASK_LAG_DAYS`, with every listed file fetched (``funding_basis_refresh`` records each
+     ask in :data:`ASKS_FILENAME`). Else ``NOT_YET``; no record, or one that cannot be read, is ``NOT_YET`` too.
+     Added 2026-12-04, before the window opened (``MOMENTUM_BASKET_V0.1`` "수정 (2026-12-04)"): the archive
+     publishes a month over days (2026-11 held 719 of its 886 perps on 2026-12-02), and a perp whose month file
+     is not on disk yet reads as a delisted coin: out of the ranking, or a leg closed where its bars stop. Rules
+     1 and 2 pass such a month. ``metrics_basket_screen`` uses this same function.
 - **Shown, never judged:** the same baskets at equal weights, the mean of eight seeded random baskets, weekly
   means, costs, funding and forced closes.
 """
@@ -38,7 +46,7 @@ import argparse
 import json
 import statistics
 import sys
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -61,6 +69,8 @@ MIN_VOL_RETURNS = 20
 SCREEN_WINDOW = (date(2027, 2, 1), date(2027, 5, 31))
 RANDOM_SEEDS = xsb.RANDOM_SEEDS
 HELD_OVER_DAYS = 7                        # a leg decided in one month is held at most a week into the next
+ASKS_FILENAME = "month_asks.json"         # beside the contract types: when each month's klines were last asked for
+ASK_LAG_DAYS = 7                          # a month counts as asked again from its last day plus this many days
 KEEP, DROP, NOT_YET, JUDGED = sc.KEEP, sc.DROP, sc.NOT_YET, sc.JUDGED
 
 
@@ -148,8 +158,53 @@ def funding_shortfall(market: xsb.Market, monthly: Mapping[date, Sequence[str]],
     return short, len(excused)
 
 
+def months_read(start: date, end: date) -> list[date]:
+    """The months whose klines a screen over [start, end] reads: from the days that rank its first universe (the
+    month before the window's, ranked on the :data:`xsb.VOLUME_LOOKBACK_DAYS` before it) through the last month."""
+    first_universe = _month(start - timedelta(days=1))
+    return xsb.month_starts(first_universe - timedelta(days=xsb.VOLUME_LOOKBACK_DAYS), end)
+
+
+def read_month_asks(archive: Path) -> dict[str, tuple[date, int]]:
+    """``{"YYYY-MM": (UTC day the month's klines were last asked for, listed files that ask did not get)}`` from
+    :data:`ASKS_FILENAME`. A missing or unreadable file is no record at all, and an entry that cannot be read is
+    left out: either way the month stays unasked."""
+    try:
+        months = json.loads((archive / ASKS_FILENAME).read_text(encoding="utf-8"))[xsb.KLINES_KIND]
+        items = list(months.items())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    out: dict[str, tuple[date, int]] = {}
+    for month, entry in items:
+        try:
+            asked = timeutil.parse_iso(entry["asked_at"]).astimezone(timezone.utc).date()   # no offset: refused
+            missing = entry["missing"]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if isinstance(month, str) and isinstance(missing, int) and not isinstance(missing, bool) and missing >= 0:
+            out[month] = (asked, missing)
+    return out
+
+
+def asks_shortfall(asks: Mapping[str, tuple[date, int]] | None, start: date, end: date) -> list[str]:
+    """The months of :func:`months_read` not yet asked again late enough, or asked with listed files left
+    unfetched; months and dates only. ``None`` is no record: every month is short."""
+    asks = asks or {}
+    short = []
+    for first in months_read(start, end):
+        due = _month_end(first) + timedelta(days=ASK_LAG_DAYS)
+        asked = asks.get(first.strftime("%Y-%m"))
+        if asked is None or asked[0] < due:
+            short.append(f"klines {first:%Y-%m}: not asked again on or after {due} "
+                         f"(last asked {None if asked is None else asked[0]})")
+        elif asked[1]:
+            short.append(f"klines {first:%Y-%m}: {asked[1]} listed file(s) not fetched")
+    return short
+
+
 def shortfall(market: xsb.Market, start: date, end: date,
-              funding_months: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset()) -> list[str]:
+              funding_months: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset(),
+              asks: Mapping[str, tuple[date, int]] | None = None) -> list[str]:
     """What the archive still lacks for the window, as symbols and dates only; empty when it is covered."""
     short: list[str] = []
     last = max((max(bars) for bars in market.bars.values() if bars), default=None)
@@ -160,6 +215,7 @@ def shortfall(market: xsb.Market, start: date, end: date,
         alive = sum(1 for bars in market.bars.values() if any(first <= d <= through for d in bars))
         if alive < TOP_N:
             short.append(f"klines {first:%Y-%m}: {alive} perps")
+    short += asks_shortfall(asks, start, end)
     if short:
         return short                       # the universe cannot be named before the klines are there
     return funding_shortfall(market, universes(market, start, end), start, end, funding_months)[0]
@@ -190,12 +246,13 @@ def _shown(sim: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def screen(market: xsb.Market, funding_months: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset(),
-           ) -> dict[str, Any]:
-    """The report. ``NOT_YET`` carries only what is short; ``JUDGED`` carries the verdict."""
+           asks: Mapping[str, tuple[date, int]] | None = None) -> dict[str, Any]:
+    """The report. ``NOT_YET`` carries only what is short; ``JUDGED`` carries the verdict. ``asks`` is
+    :func:`read_month_asks`'s record; without it no month was asked again and the report is ``NOT_YET``."""
     start, end = SCREEN_WINDOW
     head = {"spec": SPEC, "model": MODEL, "signal": SIGNAL, "top_n": TOP_N,
             "window": [start.isoformat(), end.isoformat()], "strategies_screened": ["M"]}
-    short = shortfall(market, start, end, funding_months)
+    short = shortfall(market, start, end, funding_months, asks)
     if short:
         return {**head, "status": NOT_YET, "short": short}
     gaps = holes(market, start, end)
@@ -235,15 +292,16 @@ def main(argv: list[str] | None = None) -> int:
     market.contract_types = snapshot[0]
     start, end = SCREEN_WINDOW
     funding_months = read_funding_months(archive)
+    asks = read_month_asks(archive)
     if args.command == "plan":
-        short = shortfall(market, start, end, funding_months)
+        short = shortfall(market, start, end, funding_months, asks)
         klines_short = [line for line in short if line.startswith("klines")]
         plan = None if klines_short else funding_plan(market, start, end)
         print(json.dumps({"window": [start.isoformat(), end.isoformat()], "short": short, "funding": plan},
                          indent=1, sort_keys=True))
         return EXIT_OK
     try:
-        report = {"measured_at": timeutil.utc_now_iso(), **xsb.provenance(), **screen(market, funding_months)}
+        report = {"measured_at": timeutil.utc_now_iso(), **xsb.provenance(), **screen(market, funding_months, asks)}
     except Hole as hole:
         print(f"BLOCKED: {hole}", file=sys.stderr)
         return EXIT_BLOCKED

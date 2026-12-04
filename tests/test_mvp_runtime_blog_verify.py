@@ -77,6 +77,57 @@ def test_the_generated_preflight_runs_offline_on_a_real_draft(vault):
     assert set(found["variety"]) == {"FAIL", "WARN"}
 
 
+AFF_DRAFT = ('---\ntitle: "업소용냉동고, 모델 하나로 칸 수 정하기"\nplatform: naver\naffiliate: 쇼핑커넥트\nstatus: draft\nform: 판정형\n'
+             'created: {created}\n---\n# 업소용냉동고\n\n이 포스팅은 네이버 쇼핑 커넥트 활동의 일환으로, 판매 발생 시 수수료를 제공받습니다.\n\n'
+             '## 칸 수\n\n{line}\n')
+
+
+@pytest.mark.parametrize("created, line, fails, absent", [
+    # Thomas 2026-11-17: affiliate drafts created from 11-17 are model analyses; the AI link is one scene paragraph
+    # anywhere in the body (V12), the old scene/run-result check (V13) is off, and first-hand wording fails (V17).
+    ("2026-11-18", "AI로 발주 목록을 나누면 칸 수가 나온다.", set(), {"V12", "V13", "V17"}),
+    ("2026-11-18", "직접 써 보니 칸이 넉넉했다.", {"V12", "V17"}, set()),
+    # a draft created before 11-17 keeps the old rule: an AI word in the title or an H2
+    ("2026-11-10", "AI로 발주 목록을 나누면 칸 수가 나온다.", {"V12"}, {"V17"}),
+])
+def test_the_generated_variety_judges_affiliate_drafts_by_their_creation_date(vault, created, line, fails, absent):
+    rel, _ = _write(vault, "aff.md", AFF_DRAFT.format(created=created, line=line))
+    found = bv.check_draft(vault, vault / rel)["variety"]
+    assert fails <= set(found["FAIL"])
+    assert not absent & (set(found["FAIL"]) | set(found["WARN"]))
+
+
+FAQ_DRAFT = ('---\ntitle: "퇴직금 중간정산 서류, 사유가 먼저입니다"\nplatform: naver\nstatus: draft\nform: {form}\n{extra}created: {created}\n---\n'
+             '# 퇴직금 중간정산 서류\n\n도입.\n\n---\n\n## 1. 사유\n\n| 칸 | 값 |\n|---|---|\n| 가 | 나 |\n\n{faq}---\n\n'
+             '**결론 한 문장.**\n\n- 판정: ________\n\n어느 쪽인가요?\n\n함께 보면 좋은 글\n\n- 가\n\n참고 자료\n\n- 나\n')
+FAQ = "---\n\n## 2. 다시 묻는 것\n\n**Q. 서류는 몇 년 보관하나요?**\n\n네. 5년입니다.\n\n**Q. 구두 요구도 되나요?**\n\n아니요. 서면입니다.\n\n"
+
+
+@pytest.mark.parametrize("created, form, extra, faq, fails", [
+    # Thomas 2026-11-25: a general Naver draft written from 11-29 needs a closing FAQ of 2-4 questions (Q2). Drafts written
+    # before that are not judged, the myth-check form has no FAQ by design, and affiliate drafts are out of scope.
+    ("2026-11-29", "판정형", "", "", True),
+    ("2026-11-29", "판정형", "", FAQ, False),
+    ("2026-11-28", "판정형", "", "", False),
+    ("2026-11-29", "통설검증형", "", "", False),
+    ("2026-11-29", "판정형", "affiliate: 쇼핑커넥트\n", "", False),
+])
+def test_the_generated_preflight_asks_for_a_faq_only_from_the_cutover_date(vault, created, form, extra, faq, fails):
+    rel, _ = _write(vault, "faq.md", FAQ_DRAFT.format(created=created, form=form, extra=extra, faq=faq))
+    found = bv.check_draft(vault, vault / rel)["preflight"]
+    assert ("Q2" in found["FAIL"]) is fails
+    assert "Q2" not in found["WARN"]
+
+
+def test_the_generated_variety_reads_the_closing_after_the_last_separator_from_the_cutover_date():
+    from runtime.mvp_runtime.blog import variety
+
+    body = FAQ_DRAFT.format(created="2026-11-29", form="판정형", extra="", faq=FAQ).split("---\n", 2)[2]
+    # the closing holds the blank line; the last numbered section before the FAQ holds a table
+    assert variety.closing_mold(body, "2026-11-29") == "빈칸 판정"
+    assert variety.closing_mold(body, "2026-11-28") == variety.closing_mold(body) == "빈칸 계산표"
+
+
 @pytest.mark.parametrize("rel", ["../outside.md", "content/../x.md", "/etc/passwd", "content/naver/../../x.md",
                                  "ops/blog-runs/x.md", 3, None])
 def test_a_path_from_a_report_cannot_leave_the_vaults_content(vault, rel):

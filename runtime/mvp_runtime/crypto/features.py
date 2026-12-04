@@ -228,6 +228,89 @@ DAY_TYPE_VALUES = frozenset({"WEEKDAY", "WEEKEND"})
 # hazard, so the column goes None instead: no session, no session-conditioned entry.
 MAX_SESSION_BAR_MINUTES = 4 * 60
 
+# --- price structure: swings, breaks through them, three-bar gaps, order blocks, retracements ---
+# Five of the fifteen columns are mintable (the families that read them are in `template_space`,
+# see `STRUCTURE_FAMILIES` there): the break label, the break's size and the touched band's size
+# since Thomas's 2026-11-25 decisions, the touched order block's size and the retracement touch
+# since 2026-11-26 —
+# `STRUCTURE_MINTABLE_NUMERIC_COLUMNS` and `STRUCTURE_MINTABLE_LABELS` below. The other ten stay EVIDENCE ONLY: on the row, in neither
+# mintable vocabulary, so no template, generated spec, fusion child or proposed trial passes the
+# validator naming one. (A spec an operator imports is not validated and the evaluator reads
+# whatever a spec names, which is true of every evidence column on the row.) Admitting a column
+# is a decision of its own; no family reads those ten, so nothing asked for them. Three of
+# them are order-block columns (Thomas 2026-11-26, "예, 가까운 봉으로"; the fourth was admitted the
+# same day with the `order_block_return_*` pair, "예, 선례대로"), and one is the structure leg's
+# size (Thomas 2026-11-26, "예, 구조 구간에 꼴 가로"; the touch beside it was admitted the same
+# day with the `fib_return_*` pair, "계열 한 쌍 더함").
+#
+# The definitions, the three constants and why each is what it is are written out in
+# `docs/history/2026-11-25-structure-columns.md`; the order block's in
+# `docs/history/2026-11-26-order-block-columns.md`; the retracement's in
+# `docs/history/2026-11-26-fib-touch-columns.md`. Two rules hold for every column here, each
+# pinned by a test:
+#
+# - **End-cut:** the value at bar t depends on bars <= t only. A swing at bar s is known when
+#   bar s + STRUCTURE_SWING_BARS closes, and appears in no column before that.
+# - **Start-cut: equal or empty.** The live level and the state lean on the past, so a frame
+#   that starts later could say something else about the same bar. The live cycle reads 120 bars
+#   and the replay reads the factory depth; a column that differed between the two would make
+#   the replay say nothing about live. So a value is None until the frame ITSELF holds what it
+#   needs — a confirmed swing on that side, both sides and one break for the state and the
+#   labels, the band life for a touch — and from then on it equals the full-history value.
+#   An order block's touch waits longer than a gap's: a gap needs three bars, so the band life
+#   counted from the frame's first bar is enough, but a block is born at a break, and a frame
+#   knows every break only once it has confirmed a swing on BOTH sides. Its touch is None until
+#   the band life has passed since that bar. The retracement columns wait for something else
+#   again: the leg's origin is searched from the previous TURN of the state, so they are None
+#   until the frame has seen the state turn twice. The bar a frame first learns a state on is
+#   not a turn; counting it as one makes a frame that starts later disagree.
+#
+# The three constants were written down before any result and do not move afterwards:
+# changing one changes what every spec that ever reads these columns was mined on.
+STRUCTURE_SWING_BARS = 2    # bars on EACH side of a swing: the middle of five
+FVG_BAND_LIFE_BARS = 48     # an untouched band is dropped after this many bars
+# A band is touched when a later bar reaches its NEAR edge (the top of an up band from above,
+# the bottom of a down band from below). That is the third constant; it has no number.
+STRUCTURE_STATE_VALUES = frozenset({"UP", "DOWN"})
+STRUCTURE_BREAK_VALUES = frozenset({"NONE", "BOS_UP", "BOS_DOWN", "CHOCH_UP", "CHOCH_DOWN"})
+FVG_TOUCH_VALUES = frozenset({"NONE", "UP_BAND", "DOWN_BAND"})
+# The order block (Thomas 2026-11-26): the last OPPOSITE-close bar before a break, searched from
+# the bar before the break back to the bar of the swing that was broken. Its zone is that bar's
+# whole range. No number of its own: the zone lives `FVG_BAND_LIFE_BARS` and is touched at its
+# near edge, the gap's two constants, because no other value was named when it was decided.
+ORDER_BLOCK_TOUCH_VALUES = frozenset({"NONE", "UP_BLOCK", "DOWN_BLOCK"})
+ORDER_BLOCK_COLUMNS = (
+    "order_block_size_atr", "order_block_touch", "order_block_touch_size_atr", "order_block_touch_age_bars",
+)
+# The retracement of the structure leg (Thomas 2026-11-26). The leg runs from the extreme of the
+# span the opposite state lasted (turn to turn) to the running extreme since, so its end is never
+# waited for. A bar that comes back to 0.382, 0.5 or 0.618 of the leg for the first time since
+# the leg's end last moved carries the deepest of the levels it newly reached. The three ratios
+# are the indicator's own and were fixed before any result. Nothing here compares them with other
+# ratios, so nothing built on these columns can show that they are special.
+FIB_RETRACE_LEVELS = (0.382, 0.5, 0.618)
+FIB_COLUMNS = ("structure_leg_size_atr", "fib_touch_ratio")
+# Every structure column, in the order the row carries them.
+STRUCTURE_COLUMNS = (
+    "swing_high_distance_atr", "swing_low_distance_atr",
+    "structure_state", "structure_break", "structure_break_atr",
+    "fvg_size_atr", "fvg_touch", "fvg_touch_size_atr", "fvg_touch_age_bars",
+    *ORDER_BLOCK_COLUMNS,
+    *FIB_COLUMNS,
+)
+# The mintable five. The three sizes are in ATR and signed by direction, the retracement touch
+# is a ratio signed by direction, and each is a real 0.0 on a bar with no event — so a threshold
+# on any of them must stay strictly away from zero (the `ParamSpec` floors in `template_space`
+# do, the retracement's levels are all above zero, and a test holds them to it).
+STRUCTURE_MINTABLE_NUMERIC_COLUMNS = ("structure_break_atr", "fvg_touch_size_atr", "order_block_touch_size_atr",
+                                      "fib_touch_ratio")
+STRUCTURE_MINTABLE_LABELS = {"structure_break": STRUCTURE_BREAK_VALUES}
+STRUCTURE_EVIDENCE_COLUMNS = tuple(
+    column for column in STRUCTURE_COLUMNS
+    if column not in STRUCTURE_MINTABLE_NUMERIC_COLUMNS and column not in STRUCTURE_MINTABLE_LABELS
+)
+
+
 
 def _period_seconds(period: Any) -> int | None:
     """``"15m"`` / ``"1h"`` / ``"1d"`` as seconds, or None. The interval grammar, not a table: the venue's
@@ -916,6 +999,206 @@ def _htf_columns(bar_times: list[str], htf_candles: list[dict[str, Any]]) -> dic
     return columns
 
 
+def _structure_columns(
+    opens: list[Any], highs: list[Any], lows: list[Any], closes: list[Any], atr: list[Any], *,
+    swing_bars: int = STRUCTURE_SWING_BARS, band_life: int = FVG_BAND_LIFE_BARS,
+) -> dict[str, list]:
+    """Swings, the breaks through them, three-bar gaps, order blocks and retracements, point-in-time.
+
+    One forward pass. Sizes are in ATR, signed by direction: a raw price level means nothing
+    against a threshold, the raw-`open_interest` rule.
+
+    - **Swing high at s:** its high is strictly above the ``swing_bars`` highs on each side (a
+      tie is no swing); known at ``s + swing_bars``. The LIVE level is the most recent confirmed
+      one; a close through it removes it until the next swing confirms. Lows mirror.
+    - **Break:** a close above the live high level (or below the live low level). The STATE is
+      the last break's direction. A break with the state is ``BOS_*``, against it ``CHOCH_*``
+      and the state flips. Both at once cannot happen: a live low level always sits below a live
+      high level.
+    - **Gap (FVG):** this bar's low above the high two bars back (up), or its high below that
+      low (down). The band between them lives ``band_life`` bars and is dropped when a later bar
+      reaches its near edge; that bar carries the touch, of the most recently formed band if it
+      reached several.
+    - **Order block:** at an up break, the last bar that closed BELOW its open (an equal close
+      is not one), searched from the bar before the break back to the bar of the broken swing.
+      Its range is the zone, born when the break bar closes. No such bar, no zone; a zone whose
+      top is not below the break bar's close is no zone either (price never left it); and the
+      search stops, with no zone, at a bar whose open cannot be read. A zone lives and is
+      touched as a band is, from the bar AFTER the break. Down mirrors. Only this part reads
+      ``opens``.
+    - **Retracement:** when the state TURNS up (a break against a known state), the leg's origin
+      is the lowest low from the previous turn to this one (the later bar on a tie) and its end
+      is the highest high since, taken bar by bar. A later bar's depth is (the end as of the bar
+      before − its low) ÷ (that end − the origin); the bar carries the deepest of the levels its
+      depth reached for the first time since the end last moved. The turn bar itself carries
+      none, a bar that retraces and also makes a new end is read retracement first, and a depth
+      beyond the origin counts as the deepest level. Down mirrors.
+
+    A bar without a numeric high, low or close restarts everything after it: the run that
+    follows is a frame of its own, never one stitched across the hole.
+    """
+    n = len(closes)
+    out: dict[str, list] = {col: [None] * n for col in STRUCTURE_COLUMNS}
+    start = 0                                   # first bar of the current run of usable bars
+    high_level: float | None = None
+    low_level: float | None = None
+    high_seen = low_seen = False                # a swing on that side confirmed inside this run
+    state: str | None = None                    # known only after both sides and one break
+    bands: list[tuple[int, str, float, float, float | None]] = []   # formed, side, bottom, top, size
+    high_bar = low_bar = 0                      # the bar of the swing behind each live level
+    both_at: int | None = None                  # the bar this run first held a confirmed swing on both sides
+    blocks: list[tuple[int, str, float, float, float | None]] = []  # formed, side, bottom, top, size
+    turn_bars: list[int] = []                   # the last two bars the state TURNED on, in this run
+    leg: tuple[float, float, float] | None = None   # side (+1 up, -1 down), origin, end
+    leg_depth = 0.0                             # the deepest retracement since the leg's end last moved
+    for t in range(n):
+        high, low, close = highs[t], lows[t], closes[t]
+        if not (indicators._is_num(high) and indicators._is_num(low) and indicators._is_num(close)):
+            start, high_level, low_level, high_seen, low_seen, state, bands = t + 1, None, None, False, False, None, []
+            both_at, blocks = None, []
+            turn_bars, leg, leg_depth = [], None, 0.0
+            continue
+        # The ATR's first value in a run averages a first true range that has no previous close,
+        # so it is not the full-history value yet. One bar later it is.
+        scale = atr[t] if (t - start >= ATR_PERIOD and indicators._is_num(atr[t]) and atr[t] > 0) else None
+
+        s = t - swing_bars
+        if s - swing_bars >= start:
+            around = [j for j in range(s - swing_bars, s + swing_bars + 1) if j != s]
+            if all(highs[s] > highs[j] for j in around):
+                high_level, high_seen = highs[s], True
+                high_bar = s
+            if all(lows[s] < lows[j] for j in around):
+                low_level, low_seen = lows[s], True
+                low_bar = s
+            if both_at is None and high_seen and low_seen:
+                both_at = t
+
+        if high_level is not None and scale is not None:
+            out["swing_high_distance_atr"][t] = (close - high_level) / scale
+        if low_level is not None and scale is not None:
+            out["swing_low_distance_atr"][t] = (close - low_level) / scale
+
+        broke: str | None = None
+        size = 0.0
+        if high_level is not None and close > high_level:
+            broke, size, high_level = "UP", close - high_level, None
+        elif low_level is not None and close < low_level:
+            broke, size, low_level = "DOWN", close - low_level, None
+        turned = False                          # a break against a KNOWN state; first sight is not one
+        if high_seen and low_seen:
+            if broke is None:
+                out["structure_break_atr"][t] = 0.0
+                out["structure_break"][t] = "NONE" if state is not None else None
+            else:
+                out["structure_break_atr"][t] = size / scale if scale is not None else None
+                if state is not None:
+                    out["structure_break"][t] = ("BOS_" if state == broke else "CHOCH_") + broke
+                    turned = state != broke
+                state = broke
+            out["structure_state"][t] = state
+
+        bands = [band for band in bands if t - band[0] <= band_life]
+        touched = [band for band in bands
+                   if (band[1] == "UP" and low <= band[3]) or (band[1] == "DOWN" and high >= band[2])]
+        if touched:
+            bands = [band for band in bands if band not in touched]
+        if t - start >= band_life + 2:          # every band that could still live formed in this run
+            if touched:
+                formed, side, _bottom, _top, band_size = max(touched, key=lambda band: band[0])
+                out["fvg_touch"][t] = f"{side}_BAND"
+                out["fvg_touch_size_atr"][t] = band_size
+                out["fvg_touch_age_bars"][t] = float(t - formed)
+            else:
+                out["fvg_touch"][t] = "NONE"
+                out["fvg_touch_size_atr"][t] = 0.0
+                out["fvg_touch_age_bars"][t] = 0.0
+
+        if t - start >= 2:
+            gap: tuple[str, float, float] | None = None
+            if low > highs[t - 2]:
+                gap = ("UP", highs[t - 2], low)
+            elif high < lows[t - 2]:
+                gap = ("DOWN", high, lows[t - 2])
+            signed = None
+            if gap is not None and scale is not None:
+                signed = (gap[2] - gap[1]) / scale * (1.0 if gap[0] == "UP" else -1.0)
+            if gap is not None:
+                bands.append((t, gap[0], gap[1], gap[2], signed))
+            if scale is not None:
+                out["fvg_size_atr"][t] = signed if gap is not None else 0.0
+
+        # Order blocks. Touches first: a zone born on this bar is appended below, so the break
+        # bar itself, which has usually just travelled through the zone, never touches it.
+        blocks = [block for block in blocks if t - block[0] <= band_life]
+        reached = [block for block in blocks
+                   if (block[1] == "UP" and low <= block[3]) or (block[1] == "DOWN" and high >= block[2])]
+        if reached:
+            blocks = [block for block in blocks if block not in reached]
+        if both_at is not None and t - both_at >= band_life:    # every zone that could still live was born in this run
+            if reached:
+                formed, side, _bottom, _top, block_size = max(reached, key=lambda block: block[0])
+                out["order_block_touch"][t] = f"{side}_BLOCK"
+                out["order_block_touch_size_atr"][t] = block_size
+                out["order_block_touch_age_bars"][t] = float(t - formed)
+            else:
+                out["order_block_touch"][t] = "NONE"
+                out["order_block_touch_size_atr"][t] = 0.0
+                out["order_block_touch_age_bars"][t] = 0.0
+        born: float | None = 0.0
+        if broke is not None:
+            origin: int | None = None
+            for j in range(t - 1, (high_bar if broke == "UP" else low_bar) - 1, -1):
+                if not indicators._is_num(opens[j]):
+                    break                       # it may have been the last opposite bar: no zone
+                if (closes[j] < opens[j]) if broke == "UP" else (closes[j] > opens[j]):
+                    origin = j
+                    break
+            if origin is not None:
+                bottom, top = lows[origin], highs[origin]
+                if (top < close) if broke == "UP" else (bottom > close):
+                    born = None
+                    if scale is not None:
+                        born = (top - bottom) / scale * (1.0 if broke == "UP" else -1.0)
+                    blocks.append((t, broke, bottom, top, born))
+        if high_seen and low_seen and scale is not None:
+            out["order_block_size_atr"][t] = born
+
+        # The structure leg and its retracement. A turn starts a new leg once the turn before it
+        # is known too: the origin is searched from that turn, never from where the frame began.
+        if turned:
+            turn_bars = [*turn_bars[-1:], t]
+            if len(turn_bars) == 2:
+                span = range(turn_bars[0], t + 1)
+                if broke == "UP":
+                    origin = min(lows[j] for j in span)
+                    origin_bar = max(j for j in span if lows[j] == origin)
+                    leg = (1.0, origin, max(highs[j] for j in range(origin_bar, t + 1)))
+                else:
+                    origin = max(highs[j] for j in span)
+                    origin_bar = max(j for j in span if highs[j] == origin)
+                    leg = (-1.0, origin, min(lows[j] for j in range(origin_bar, t + 1)))
+                leg_depth = 0.0
+        if leg is not None:
+            side, origin, end = leg
+            touch = 0.0
+            if not turned and (end - origin) * side > 0:
+                depth = (end - (low if side > 0 else high)) * side / ((end - origin) * side)
+                if depth > leg_depth:
+                    reached = [level for level in FIB_RETRACE_LEVELS if leg_depth < level <= depth]
+                    leg_depth = depth
+                    if reached:
+                        touch = max(reached) * side
+            out["fib_touch_ratio"][t] = touch
+            extreme = high if side > 0 else low
+            if not turned and (extreme - end) * side > 0:
+                end, leg_depth = extreme, 0.0   # the end moved: what was retraced before no longer counts
+                leg = (side, origin, end)
+            if scale is not None:
+                out["structure_leg_size_atr"][t] = (end - origin) / scale
+    return out
+
+
 def build_feature_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     """Compute one feature row per candle from a C2 snapshot dict.
 
@@ -1100,6 +1383,8 @@ def build_feature_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     # level of peer fetching to worry about.
     cross_section = _cross_section_columns(bar_times, roc_4, snapshot)
     positioning = _positioning_columns(bar_times, snapshot)
+    # Price structure: a pure function of the candles (see STRUCTURE_COLUMNS).
+    structure = _structure_columns(opens, highs, lows, closes, atr)
 
     rows: list[dict[str, Any]] = []
     for i, candle in enumerate(candles):
@@ -1190,6 +1475,8 @@ def build_feature_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
             # Positioning: who is HOLDING, from the store the runtime accumulates itself. The
             # only columns here that OHLCV cannot reproduce — see `_positioning_columns`.
             **{col: positioning[col][i] for col in POSITIONING_COLUMNS},
+            # Price structure — five mintable, ten evidence only (see STRUCTURE_COLUMNS).
+            **{col: structure[col][i] for col in STRUCTURE_COLUMNS},
         }
         row["market_regime"] = classify_market_regime(row)
         row["data_quality_status"] = (

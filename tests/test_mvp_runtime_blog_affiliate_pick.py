@@ -102,3 +102,64 @@ def test_a_placement_without_a_pick_to_compare_is_unjudged_and_an_old_report_is_
     assert bi.affiliate_check(_placed("202편-냉장고.md"), None)["unjudged"] == 1
     assert bi.affiliate_check({"drafts": []}, unavailable)["state"] == "not_reported"
     assert bi.affiliate_check({"affiliate_placed": []}, unavailable)["state"] == "none_placed"
+
+
+def test_a_clip_whose_link_is_another_products_issued_link_is_no_evidence_in_the_port(vault):
+    # 2026-11-19 Thomas: an Apple Watch 12 clip carried the SE 3 link. The script compares the clip's link with the
+    # issued link of the same product number (ops/affiliate-link/issued.json); the generated port must do the same.
+    import json
+
+    from runtime.mvp_runtime.blog import affiliate_clips as ac
+
+    (vault / "ops" / "affiliate-link").mkdir(parents=True)
+    (vault / "ops" / "affiliate-link" / "issued.json").write_text(json.dumps({
+        "a": {"link": "https://naver.me/Right12", "shop": "https://smartstore.naver.com/main/products/12"},
+        "b": {"link": "https://naver.me/RightSE3", "shop": "https://smartstore.naver.com/main/products/3"}}), encoding="utf-8")
+    clip = vault / "제휴" / "클립" / "watch12.md"
+    clip.write_text('---\nkeyword: "애플워치"\n"쇼핑 커넥트": "https://naver.me/RightSE3"\n상품명: "애플워치 12"\n가격: "669000"\n'
+                    'source: "https://brand.naver.com/applestore/products/12"\n---\n669,000원\n', encoding="utf-8")
+    ac.configure(vault)
+    parsed = ac.parse_clip(str(clip))
+    assert "상품 12의 발급 링크는 https://naver.me/Right12" in parsed["링크_불일치"]
+    target = {"keyword": "애플워치", "name": "애플워치 SE 3", "connect": "https://naver.me/RightSE3",
+              "url": "https://smartstore.naver.com/main/products/3"}
+    evidence = ac.products([parsed], [target])["https://naver.me/RightSE3"]
+    assert evidence["clips"] == [] and evidence["가격"] is None and evidence["링크_불일치"] == ""
+    # Without an issuance record the port, like the script, cannot compare and says nothing.
+    (vault / "ops" / "affiliate-link" / "issued.json").unlink()
+    ac.configure(vault)
+    assert ac.parse_clip(str(clip))["링크_불일치"] == ""
+
+
+def test_the_fridge_price_keyword_waits_on_the_fridge_decision_in_the_port(tmp_path):
+    # 11-20 맥 handoff-1120-photobox: kind('영업용 냉장고 가격')가 '업소용냉장고가격'이라 '영업용냉장고' 계열 보류에서 새어
+    # 대기 1순위로 올랐다. 생성된 사본에서도 보류로 나오고, 다른 대기 키워드는 그대로 대기다.
+    import datetime
+    import importlib
+
+    from runtime.mvp_runtime.blog import kw_pipeline as kp
+
+    (tmp_path / "ops" / "affiliate-link").mkdir(parents=True)
+    kp.configure(tmp_path, cache_dir=tmp_path / "cache", clock=datetime.datetime(2026, 11, 21, 7, 10, tzinfo=kp.KST),
+                 epoch=0.0, has_vol=True, decision_mode="enforce", transport=None)
+    try:
+        stock = {kp.norm(k): {"kw": k, "status": "대기"} for k in ("영업용 냉장고 가격", "영업용냉장고", "포토박스")}
+        live, _ = kp.aff_families(stock)
+        assert stock[kp.norm("영업용 냉장고 가격")]["status"] == "보류"
+        assert stock[kp.norm("영업용냉장고")]["status"] == "보류"
+        assert stock[kp.norm("포토박스")]["status"] == "대기"
+        assert all("냉장고" not in k for ks in live.values() for k in ks)
+    finally:
+        importlib.reload(kp)
+
+
+@pytest.mark.parametrize("keyword, kind", [
+    # Thomas 2026-11-21 (handoff-1121-mic-kind): where a microphone is used and how it is bundled do not make a new kind,
+    # so the same product is not issued twice. A pin microphone stays its own kind, and "세트" is dropped for microphones only.
+    ("노래방무선마이크", "마이크"), ("무선마이크세트", "마이크"), ("강의용무선마이크", "마이크"), ("유선마이크", "마이크"),
+    ("무선핀마이크", "핀마이크"), ("공구세트", "공구세트"),
+])
+def test_the_generated_link_kind_folds_microphone_variants_into_one(keyword, kind):
+    from runtime.mvp_runtime.blog import affiliate_link
+
+    assert affiliate_link.kind(keyword) == kind

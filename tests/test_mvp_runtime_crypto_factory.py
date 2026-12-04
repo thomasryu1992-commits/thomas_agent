@@ -53,6 +53,7 @@ from runtime.mvp_runtime.scheduler import (
     run_due,
 )
 from runtime.mvp_runtime.store import LEDGER_REL, RECORDS_FILE, LedgerStore
+from tests.test_mvp_runtime_crypto_mining_frame import _UNREACHABLE_WITH_A_MOCK
 
 from scripts.promote_strategy_candidates import run_promotion
 
@@ -335,16 +336,19 @@ def test_an_unordered_continuous_parameter_is_refused():
 
 def test_the_session_families_declare_their_index_unordered():
     """The fix is only real where it is declared, so the declaration is pinned rather than the
-    behaviour of one template."""
+    behaviour of one template.
+
+    A second unordered parameter since 2026-11-26, by Thomas's decision ("예, 그렇게"): the retracement
+    pair's `fib_level_index`, one of three levels drawn evenly. Its levels do have an order; it is
+    declared unordered because that is what makes the draw even. Any third name here is a decision to
+    record, not a default to inherit."""
     for family in ("session_trend_long", "session_trend_short"):
         template = next(t for t in factory.TEMPLATES if t.family == family)
         assert not template.param_space["session_index"].ordered
-    assert all(
-        spec.ordered
-        for template in factory.TEMPLATES
-        for name, spec in template.param_space.items()
-        if name != "session_index"
-    )
+    unordered = {(template.family, name) for template in factory.TEMPLATES
+                 for name, spec in template.param_space.items() if not spec.ordered}
+    assert unordered == {("session_trend_long", "session_index"), ("session_trend_short", "session_index"),
+                         ("fib_return_long", "fib_level_index"), ("fib_return_short", "fib_level_index")}
 
 
 def test_every_family_in_the_library_is_reachable_across_generations():
@@ -411,12 +415,17 @@ def test_a_context_covers_its_library_when_generation_ids_stride():
     pair took the gcd from 12 to 2 and the four-pass contrast collapsed — the test said in its
     own failure message that this meant rewrite, so this is that rewrite. "Covers its library
     within one pass" is what the cursor actually promises and what an operator depends on;
-    "covers it eventually" is a coincidence of the library's size."""
-    symbol, timeframe, contexts = "ETHUSDT", "1h", 15
-    templates = templates_for_timeframe(timeframe, symbol=symbol)
-    runs = -(-len(templates) // 4)  # ceil: fires needed to cover the library once
+    "covers it eventually" is a coincidence of the library's size.
 
-    def families_over(fires, *, use_rotation_index):
+    **The contrast is asked of several libraries, for the same reason** (rewritten 2026-11-26, when
+    the order-block pair took ETHUSDT 1h to 52). At 52 families `gcd(15 * 4, 52)` is 4, the slice
+    width itself, so the strided generation number happens to tile that one library in a single
+    pass and the starvation half had nothing to show there. The cursor half is asserted on every
+    library below; the starvation half must show on at least one of them, or this test would pass
+    with the cursor ignored."""
+    contexts = 15
+
+    def families_over(symbol, timeframe, fires, *, use_rotation_index):
         seen = set()
         for fire in range(fires):
             generation = 695 + fire * contexts  # the global counter, strided
@@ -427,21 +436,29 @@ def test_a_context_covers_its_library_when_generation_ids_stride():
             seen.update(spec["strategy_family"] for spec in batch["specs"])
         return seen
 
-    # The cursor: one context covers its whole library in ceil(total/count) of its own fires.
-    covered = families_over(runs, use_rotation_index=True)
-    assert covered == {t.family for t in templates}, (
-        f"unreachable with the per-context cursor: {sorted({t.family for t in templates} - covered)}"
-    )
+    starved_somewhere = []
+    for symbol, timeframe in (("ETHUSDT", "1h"), ("BTCUSDT", "1h"), ("ETHUSDT", "1d"), ("BTCUSDT", "1d")):
+        templates = templates_for_timeframe(timeframe, symbol=symbol)
+        runs = -(-len(templates) // 4)  # ceil: fires needed to cover the library once
 
-    # The generation number, over the SAME fires: short of the library. Pinned as an inequality
-    # rather than an exact count — how far short depends on the stride arithmetic and moves
-    # whenever a family joins or leaves.
-    starved = families_over(runs, use_rotation_index=False)
-    assert len(starved) < len(templates), (
-        "the global generation number covered the whole library in one pass — if the rotation "
-        "arithmetic changed so this is now true, this test is measuring nothing and should be "
-        "rewritten (do NOT relax it to more passes: 'covers eventually' is a property of the "
-        "library's size, not of the cursor this exists to protect)"
+        # The cursor: one context covers its whole library in ceil(total/count) of its own fires.
+        covered = families_over(symbol, timeframe, runs, use_rotation_index=True)
+        assert covered == {t.family for t in templates}, (
+            f"{symbol} {timeframe}: unreachable with the per-context cursor: "
+            f"{sorted({t.family for t in templates} - covered)}"
+        )
+
+        # The generation number, over the SAME fires. Counted rather than asserted per library:
+        # how far short it falls depends on the stride arithmetic and moves whenever a family
+        # joins or leaves.
+        if len(families_over(symbol, timeframe, runs, use_rotation_index=False)) < len(templates):
+            starved_somewhere.append((symbol, timeframe))
+
+    assert starved_somewhere, (
+        "the global generation number covered every one of these libraries in one pass — if the "
+        "rotation arithmetic changed so this is now true, this test is measuring nothing and "
+        "should be rewritten (do NOT relax it to more passes: 'covers eventually' is a property "
+        "of the library's size, not of the cursor this exists to protect)"
     )
 
 
@@ -1545,6 +1562,7 @@ def _fire_and_collect(store, ledger, tmp_path, *, spawn_at, collect_at):
                    ledger=ledger, repo_root=tmp_path)
 
 
+@pytest.mark.usefixtures("venue_shaped_bars")
 def test_scheduler_factory_fire_appends_candidates_and_ledgers(tmp_path):
     schedule = build_schedule(kind=KIND_FACTORY, request="", interval_seconds=86400,
                               created_by="op", now="2026-07-22T10:00:00Z")
@@ -1562,8 +1580,8 @@ def test_scheduler_factory_fire_appends_candidates_and_ledgers(tmp_path):
     # seeded, because the FIRST fire has no durable parents and so mints nothing fused. Four
     # here — the number this asserted before the shortfall draw existed — is now the reading
     # that would mean the fusion half of the budget had been discarded.
-    # (mock collector data is fine for MINING, not for trading)
-    assert len(candidates) == 8
+    # (the bars are the mock's, served as a venue's: a fire on bars marked synthetic mines
+    # nothing, which the block below this test pins)
     assert summary["results"][0]["status"].startswith("generated=8/8 fused=0 topup=4 tilted=")
     # What ablation did rides the same line: the lattice spends replays with no cadence
     # change, and the status line is where that spend and its yield are legible per fire.
@@ -1572,8 +1590,146 @@ def test_scheduler_factory_fire_appends_candidates_and_ledgers(tmp_path):
     rows = [json.loads(line) for line in
             (tmp_path / LEDGER_REL / RECORDS_FILE).read_text(encoding="utf-8").splitlines()]
     assert any(r["kind"] == "crypto_factory" for r in rows)
+    # All eight drawn specs are stored, less the ones this fire's slice drew from families the MOCK
+    # cannot feed. Which families a first fire draws moves with the library's size; that a spec is
+    # lost ONLY for that reason does not. The mock feeds candles, so it cannot feed the columns
+    # that come from another feed (open interest, liquidations, positioning: the set
+    # `_UNREACHABLE_WITH_A_MOCK` names). Until 2026-11-26 it could not feed the swing-fed columns
+    # either, because its highs tied at every peak; its wicks are each bar's own now.
+    rejected = [x for r in rows if r["kind"] == "crypto_factory" for x in r["record"]["rejected"]]
+    unfed = [x for x in rejected if "never supplies" in x.get("reason", "")]
+    for x in unfed:
+        template = next(t for t in template_space.TEMPLATES if t.family == x["strategy_family"])
+        assert template_space.template_features(template) & _UNREACHABLE_WITH_A_MOCK, x
+    assert candidates and len(candidates) == 8 - len(unfed)
 
 
+# --- a scheduled fire mines only on bars known to be real (Thomas 2026-11-26) -----------------
+#
+# The default collector is the mock: it is what the selection hands a machine whose market-data
+# opt-in is unset. A candidate record carries no data-source field and no promotion or cohort
+# gate asks, so a candidate mined on those bars would enter the store looking like any other.
+# The fire is the last place that knows, and it leaves before reading a single feed.
+
+def _factory_fire_setup(tmp_path, request=""):
+    store = ScheduleStore(tmp_path)
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.add(build_schedule(kind=KIND_FACTORY, request=request, interval_seconds=86400,
+                             created_by="op", now="2026-07-22T10:00:00Z"))
+    return store, LedgerStore(tmp_path / LEDGER_REL)
+
+
+def _assert_nothing_was_mined(tmp_path, summary):
+    assert summary["fired"] == 1 and summary["spawned"] == 0 and summary["failed"] == 0, summary
+    assert summary["results"][0]["status"] == "skipped_market_data_synthetic"
+    assert not scheduler_mod.factory_child_busy()
+    spool = tmp_path / scheduler_mod.FACTORY_SPOOL_REL
+    assert not spool.exists() or not list(spool.iterdir())
+    assert pool.read_candidates(tmp_path) == []
+    records = tmp_path / LEDGER_REL / RECORDS_FILE
+    rows = ([json.loads(line) for line in records.read_text(encoding="utf-8").splitlines()]
+            if records.exists() else [])
+    assert not any(r["kind"] == "crypto_factory" for r in rows)
+
+
+def _refuse_everything_after_the_bars(monkeypatch):
+    """Past the skip nothing may run: no leg attached (so no feed read, no vendor row kept),
+    no child spawned."""
+    from runtime.mvp_runtime.crypto import feed_assembly
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("a fire on bars not known to be real went past the skip")
+
+    monkeypatch.setattr(feed_assembly, "attach_mining_legs", _must_not_run)
+    monkeypatch.setattr(scheduler_mod, "_spawn_factory_child", _must_not_run)
+
+
+@pytest.mark.parametrize("request_text", ["", "BTCUSDT,ETHUSDT 1d"])
+def test_a_scheduled_factory_fire_on_the_default_collector_mines_nothing(tmp_path, monkeypatch, request_text):
+    """Single-symbol and cohort alike, on the selection exactly as an un-opted-in machine gets it."""
+    _refuse_everything_after_the_bars(monkeypatch)
+    store, ledger = _factory_fire_setup(tmp_path, request_text)
+    first = run_due(store, now="2026-07-23T11:00:00Z", control_store=ControlStore(tmp_path),
+                    ledger=ledger, repo_root=tmp_path)
+    _assert_nothing_was_mined(tmp_path, first)
+    # The occurrence is closed, not left open: the next day's fire is claimed and answers again.
+    second = run_due(store, now="2026-07-24T11:00:00Z", control_store=ControlStore(tmp_path),
+                     ledger=ledger, repo_root=tmp_path)
+    _assert_nothing_was_mined(tmp_path, second)
+    assert [x.last_status for x in store.list()] == ["skipped_market_data_synthetic"]
+
+
+def test_the_skip_reads_what_the_bars_say_not_which_collector_served_them(tmp_path, monkeypatch):
+    """A collector that is not the mock class but says its bars are synthetic is skipped too. The
+    other direction (mock-shaped bars marked as a venue's DO fire) is every `venue_shaped_bars`
+    test in the suite, the one above this block first."""
+    import dataclasses
+
+    from tests._helpers import VenueShapedCollector
+
+    class _ForeignSynthetic:
+        def __init__(self):
+            self._inner = VenueShapedCollector()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def collect(self, symbol, timeframe, *, limit, timeout_seconds):
+            snapshot = self._inner.collect(symbol, timeframe, limit=limit, timeout_seconds=timeout_seconds)
+            return dataclasses.replace(snapshot, is_synthetic=True)
+
+    assert not isinstance(_ForeignSynthetic(), market_data.MockMarketDataCollector)
+    monkeypatch.setattr(market_data, "select_market_data_collector", lambda **_: _ForeignSynthetic())
+    _refuse_everything_after_the_bars(monkeypatch)
+    store, ledger = _factory_fire_setup(tmp_path)
+    _assert_nothing_was_mined(tmp_path, run_due(
+        store, now="2026-07-23T11:00:00Z", control_store=ControlStore(tmp_path),
+        ledger=ledger, repo_root=tmp_path))
+
+
+def test_one_synthetic_cohort_leg_skips_the_whole_fire(tmp_path, monkeypatch):
+    """The primary leg is real and is attached; the second leg's bars are not, and the fire leaves
+    without it rather than mining a smaller cohort."""
+    import dataclasses
+
+    from tests._helpers import VenueShapedCollector
+
+    class _SecondLegSynthetic(VenueShapedCollector):
+        def collect(self, symbol, timeframe, *, limit, timeout_seconds):
+            snapshot = super().collect(symbol, timeframe, limit=limit, timeout_seconds=timeout_seconds)
+            return dataclasses.replace(snapshot, is_synthetic=symbol == "ETHUSDT")
+
+    monkeypatch.setattr(market_data, "select_market_data_collector", lambda **_: _SecondLegSynthetic())
+
+    def _must_not_spawn(*args, **kwargs):
+        raise AssertionError("a cohort with a synthetic leg spawned a child")
+
+    monkeypatch.setattr(scheduler_mod, "_spawn_factory_child", _must_not_spawn)
+    store, ledger = _factory_fire_setup(tmp_path, "BTCUSDT,ETHUSDT 1d")
+    _assert_nothing_was_mined(tmp_path, run_due(
+        store, now="2026-07-23T11:00:00Z", control_store=ControlStore(tmp_path),
+        ledger=ledger, repo_root=tmp_path))
+
+
+def test_bars_that_do_not_say_whether_they_are_real_are_not_mined(tmp_path, monkeypatch, venue_shaped_bars):
+    """Fail-closed on the flag itself: a snapshot with no `is_synthetic` at all skips, on the same
+    venue-shaped bars that fire when the flag is there and False."""
+    real_collect = market_data.collect_market_data
+
+    def _collect_without_the_flag(*args, **kwargs):
+        snapshot, record = real_collect(*args, **kwargs)
+        assert snapshot["is_synthetic"] is False
+        return {k: v for k, v in snapshot.items() if k != "is_synthetic"}, record
+
+    monkeypatch.setattr(market_data, "collect_market_data", _collect_without_the_flag)
+    _refuse_everything_after_the_bars(monkeypatch)
+    store, ledger = _factory_fire_setup(tmp_path)
+    _assert_nothing_was_mined(tmp_path, run_due(
+        store, now="2026-07-23T11:00:00Z", control_store=ControlStore(tmp_path),
+        ledger=ledger, repo_root=tmp_path))
+
+
+@pytest.mark.usefixtures("venue_shaped_bars")
 def test_scheduled_factory_fire_attempts_fusion_over_durable_parents(tmp_path, monkeypatch):
     """The scheduler passes a non-zero ``fusion_pairs``, so the SECOND fire — with the
     first fire's candidates durable as parents — must actually attempt crossover.
@@ -2258,10 +2414,18 @@ def test_the_shortfall_draw_takes_the_next_rotation_slice(tmp_path):
     context's cursor and the shortfall draw slice 2k+1, so what fusion hands back buys breadth —
     families this fire's batch did not draw — instead of a denser pass over the same ones."""
     control, result = _declined_fusion_runs(tmp_path)
-    this_slice = {c["strategy_spec"]["strategy_family"] for c in control["candidates"]}
+
+    def drew(run):
+        # Every family the fire drew a spec from, kept or not. The fixture has no peer candles, so a
+        # slice that lands on the cross-section pair stores nothing; counting only stored candidates
+        # would make this test depend on where the rotation happens to stand for this library size.
+        return ({c["strategy_spec"]["strategy_family"] for c in run["candidates"]}
+                | {x["strategy_family"] for x in run["rejected"]})
+
+    this_slice = drew(control)
     assert result["fused_count"] == 0 and len(result["candidates"]) > len(control["candidates"])
-    assert this_slice, "the control fire must actually mint something to compare against"
-    drawn = {c["strategy_spec"]["strategy_family"] for c in result["candidates"]}
+    assert this_slice, "the control fire must actually draw something to compare against"
+    drawn = drew(result)
     assert drawn - this_slice, "the shortfall must reach families outside this fire's own slice"
     assert this_slice <= drawn  # the batch itself is unchanged
 
@@ -2986,6 +3150,10 @@ def test_binance_mints_every_template():
             t.family for t in factory.TEMPLATES
             if t.family not in template_space.POSITIONING_FAMILIES
         }
+        # The structure families are narrowed by TIMEFRAME, by decision (1h, 4h, 1d), which is
+        # not the venue gate this pins: at 15m they are absent on every venue.
+        if timeframe not in template_space.STRUCTURE_TIMEFRAMES:
+            unscoped_families -= template_space.STRUCTURE_FAMILIES
         assert {t.family for t in scoped} >= unscoped_families - template_space.HTF_FAMILIES
 
 
@@ -3142,6 +3310,9 @@ _FADE_FAMILIES = frozenset({
     # unwinds, which is the whole rule this split encodes.
     "htf_reversal_long", "htf_reversal_short",
     "taker_flow_fade_long", "taker_flow_fade_short",
+    # 2026-11-26. A close through a swing level, taken the other way: complete when price is back
+    # inside the level. Its follow siblings and the gap pair mint from the trend space.
+    "structure_fade_long", "structure_fade_short",
 })
 
 
@@ -4371,14 +4542,26 @@ def _families_walked(symbol, timeframe, *, fires, kept, start_rule):
     return total, seen
 
 
-def test_a_shortfall_keeping_half_its_slice_still_reaches_every_family_of_btc_1h():
-    """BTCUSDT 1h has 40 families, so the batch walks one parity of slices and the shortfall the other. Keeping
-    the slice's head every fire cut ten families off for good; turning the start per visit reaches them all."""
-    library = {t.family for t in template_space.templates_for_timeframe("1h", symbol="BTCUSDT")}
-    assert len(library) % 8 == 0, "the fixture must be a library where the old rule loses families"
-    _, head_only = _families_walked("BTCUSDT", "1h", fires=10, kept=2, start_rule=lambda *a: 0)
+def test_a_shortfall_keeping_half_its_slice_still_reaches_every_family_of_a_library_of_eights():
+    """A library with a multiple of eight families walks one parity of slices with the batch and the other
+    with the shortfall. Keeping the slice's head every fire cut a quarter of the library off for good;
+    turning the start per visit reaches them all. Found on BTCUSDT 1h at 40 families; it was 48 after the
+    structure pairs and is 50 since the order-block pair (2026-11-26), so the fixture is whichever mined
+    context has a multiple of eight today (BTCUSDT 15m, 40), and it says so if none does.
+
+    The fire count is the library's slice count, not a literal: each shortfall slice needs two visits to be
+    seen whole at ``kept=2``, and that is one fire per slice of four. A literal 10 was right for 40 families and
+    stopped two slices short at 48 — the rule had lost nothing, the walk was just not finished."""
+    eights = [(symbol, timeframe) for timeframe in ("1h", "4h", "1d", "15m") for symbol in ("BTCUSDT", "ETHUSDT")
+              if len(template_space.templates_for_timeframe(timeframe, symbol=symbol)) % 8 == 0]
+    assert eights, ("no mined context has a multiple of eight families today; the offsets test below still "
+                    "covers the sizes, pick a fixture here when one returns")
+    symbol, timeframe = eights[0]
+    library = {t.family for t in template_space.templates_for_timeframe(timeframe, symbol=symbol)}
+    fires = len(library) // 4
+    _, head_only = _families_walked(symbol, timeframe, fires=fires, kept=2, start_rule=lambda *a: 0)
     assert library - head_only, "the head-only rule must lose families here, or this test proves nothing"
-    _, turned = _families_walked("BTCUSDT", "1h", fires=10, kept=2, start_rule=shortfall_slice_start)
+    _, turned = _families_walked(symbol, timeframe, fires=fires, kept=2, start_rule=shortfall_slice_start)
     assert turned == library
 
 

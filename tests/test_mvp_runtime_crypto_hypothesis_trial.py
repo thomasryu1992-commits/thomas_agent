@@ -15,12 +15,13 @@ import pytest
 
 from runtime.mvp_runtime import scheduler as scheduler_mod
 from runtime.mvp_runtime.control import ControlStore
-from runtime.mvp_runtime.crypto import factory, generator, pool, proposer
+from runtime.mvp_runtime.crypto import factory, generator, pool, proposer, template_space
 from runtime.mvp_runtime.crypto.factory import run_factory
 from runtime.mvp_runtime.crypto.strategy import StrategySpec
 from runtime.mvp_runtime.scheduler import KIND_FACTORY, ScheduleStore, build_schedule, run_due
 from runtime.mvp_runtime.store import LEDGER_REL, RECORDS_FILE, LedgerStore
 from tests.test_mvp_runtime_crypto_factory import NOW, _trending_snapshot, _weak_trend_snapshot
+from tests.test_mvp_runtime_crypto_mining_frame import _UNREACHABLE_WITH_A_MOCK
 
 
 def _proposal_spec(*, family="proposed_trend_long", timeframe="1d", conditions=None):
@@ -323,12 +324,14 @@ def _fire(tmp_path, request, *, proposals=()):
 # 1h pooling rule itself is pinned above, on `run_factory`, by
 # `test_a_1h_cohort_fire_pools_the_trial_but_not_its_own_mints`.
 
+@pytest.mark.usefixtures("venue_shaped_bars")
 def test_a_single_symbol_fire_is_not_asked_and_its_line_is_unchanged(tmp_path):
     status, record = _fire(tmp_path, "BTCUSDT 1d")
     assert "trial=" not in status
     assert "trial" not in record
 
 
+@pytest.mark.usefixtures("venue_shaped_bars")
 def test_a_cohort_fire_reads_the_queue_from_the_ledger_and_says_what_it_did(tmp_path):
     """The fixture frame is deterministic, so the outcome is pinned: an assertion that accepts
     either `minted` or `refused` passes whether or not the queue reached the factory at all."""
@@ -460,6 +463,7 @@ def test_the_queue_and_the_trial_row_carry_the_hypothesis_form_when_there_is_one
     assert "hypothesis" not in row["trial_source"]
 
 
+@pytest.mark.usefixtures("venue_shaped_bars")
 def test_a_cohort_fire_stores_a_trial_row_that_carries_the_form_beside_its_rotation_rows(tmp_path):
     """The whole path with the new row shape: ledger acceptance -> queue -> factory child -> the
     append-only store. A row the store refused would take nothing with it only if this passes
@@ -474,4 +478,14 @@ def test_a_cohort_fire_stores_a_trial_row_that_carries_the_form_beside_its_rotat
     (trial,) = [r for r in stored if factory.is_trial(r)]
     assert trial["trial_source"]["hypothesis"] == form
     assert record["trial"]["minted"][0]["hypothesis"] == form
-    assert sum(1 for r in stored if not factory.is_trial(r)) == record["accepted_count"] > 0
+    # Every rotation row the fire accepted is stored, less the ones whose family reads a column the
+    # MOCK cannot feed: the ones that come from another feed (`_UNREACHABLE_WITH_A_MOCK`). Which
+    # families the fire draws moves with the library's size; that a row is lost only for that
+    # reason does not. Until 2026-11-26 the swing-fed columns were in that set too, because the
+    # mock's highs tied at every peak.
+    unfed = [x for x in record["rejected"] if "never supplies" in x.get("reason", "")]
+    for x in unfed:
+        template = next(t for t in template_space.TEMPLATES if t.family == x["strategy_family"])
+        assert template_space.template_features(template) & _UNREACHABLE_WITH_A_MOCK, x
+    rotation_rows = sum(1 for r in stored if not factory.is_trial(r))
+    assert rotation_rows == record["accepted_count"] - len(unfed) and rotation_rows > 0

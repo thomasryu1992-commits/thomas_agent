@@ -9,7 +9,11 @@ own rules (checksums, skip-if-present, the IP weight budget, the factory window)
 1. The symbol lists: every USDT perp and spot pair in the archive, and each perp's contract type. A perp listed
    this month can rank next month.
 2. Every perp's month-M 1d klines. The universe ranks all perps by volume, so a partial fetch would change who is
-   a member.
+   a member. When the step ends, the day it asked and its counts go into ``month_asks.json`` beside the contract
+   types (:meth:`Refresh.record_ask`): the two basket screens judge nothing until every month they read was
+   asked again a week after it ended (``MOMENTUM_BASKET_V0.1`` "수정 (2026-12-04)"). The archive publishes a
+   month over days, so the run on the 2nd is not that ask; a rerun of the same command a week on is. A record
+   that cannot be written is a warning, never a reason to stop fetching.
 3. Month M's spot 1d klines for the spot pair of every perp (the universe needs last month's spot pair).
 4. Month M's funding archive and the derivative series (``fetch_public --timeframe 1d``) for the targets:
    the top :data:`TOP_N` by volume in M (next month's candidates), the top in M − 1 (this month's candidates),
@@ -41,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -53,10 +58,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from runtime.mvp_runtime import timeutil  # noqa: E402
 from runtime.mvp_runtime.cli_common import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE  # noqa: E402
+from scripts.research import cross_section_basket as xsb  # noqa: E402
 from scripts.research import funding_basis as fb  # noqa: E402
 from scripts.research import funding_basis_v02 as v  # noqa: E402
 from scripts.research import funding_basis_v021_screen as s21  # noqa: E402
+from scripts.research import momentum_basket_screen as mbs  # noqa: E402
 from scripts.research import premium_convergence as pc  # noqa: E402
 
 TOP_N = v.TOP_N
@@ -72,6 +80,8 @@ ARCHIVE = ["scripts/binance_archive.py"]
 FETCH_PUBLIC = ["-m", "scripts.research.fetch_public"]
 METRICS_SCREEN = ["-m", "scripts.research.metrics_basket_screen", "refresh"]
 SPREAD_COVERAGE = ["-m", "scripts.research.spread_sample", "coverage", "--brief"]
+# binance_archive's fetch-monthly summary: every count the record of an ask needs, or no record is written
+ASK_LINE = re.compile(r"(\d+) symbols, kept (\d+), already present (\d+), missing (\d+)")
 
 Runner = Callable[[list[str]], tuple[int, str]]
 
@@ -136,7 +146,8 @@ class Refresh:
             raise Halt(f"inside the quiet window {QUIET_UTC[0]}–{QUIET_UTC[1]} UTC before {next_step}; "
                        "rerun the same command after 09:00 UTC to resume")
 
-    def _step(self, label: str, argv: list[str]) -> None:
+    def _step(self, label: str, argv: list[str]) -> str:
+        """Run one archive step, retried; its last output line."""
         for attempt in range(ARCHIVE_RETRIES + 1):
             if attempt:
                 self.sleep(ARCHIVE_WAIT_SECONDS)
@@ -144,8 +155,39 @@ class Refresh:
             rc, last = self.run(argv)
             self.say(f"{label} try {attempt + 1}: rc={rc} {last}")
             if rc == 0:
-                return
+                return last
         raise Halt(f"{label} failed {ARCHIVE_RETRIES + 1} times (rc={rc}): {last}; rerun the same command to resume")
+
+    def record_ask(self, last: str) -> None:
+        """Write when this month's perp klines were asked for and what came back, for the basket screens' asked-again
+        rule (``momentum_basket_screen.asks_shortfall``). Only the latest ask of a month is kept. Nothing here may
+        stop the fetch: a line without the counts, or a file that cannot be written, is a warning and the month
+        stays unasked (the screens then say ``NOT_YET``) until a rerun writes it."""
+        path = self.archive / mbs.ASKS_FILENAME
+        try:
+            counts = ASK_LINE.search(last)
+            if counts is None:
+                raise ValueError(f"no counts in {last!r}")
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(record, dict) or not isinstance(record.setdefault(xsb.KLINES_KIND, {}), dict):
+                    raise ValueError("not a record of asks")
+            except FileNotFoundError:
+                record = {xsb.KLINES_KIND: {}}
+            except ValueError:
+                self.say(f"WARNING {path.name} could not be read and is started again: earlier months are unasked "
+                         "until their refresh is rerun")
+                record = {xsb.KLINES_KIND: {}}
+            symbols, kept, present, missing = (int(n) for n in counts.groups())
+            record[xsb.KLINES_KIND][self.month] = {
+                "asked_at": timeutil.format_iso(self.now()),      # UTC, whatever offset the clock carries
+                "symbols": symbols, "kept": kept, "present": present, "missing": missing}
+            partial = path.with_suffix(path.suffix + ".part")
+            partial.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
+            partial.replace(path)
+        except (OSError, ValueError, TypeError) as exc:
+            self.say(f"WARNING the ask of {self.month} was not recorded ({exc}): the fetch goes on, and the basket "
+                     "screens keep this month at NOT_YET until a rerun records it")
 
     def _monthly(self, kind: str, symbols: Sequence[str], dest: Path, market: str = "um") -> list[str]:
         first, last = month_bounds(self.month)
@@ -192,7 +234,7 @@ class Refresh:
         self._step("spot symbol list", [*ARCHIVE, "list-symbols", "--market", "spot", "--dest",
                                         str(self.spot_archive)])
         self._step("contract types", [*ARCHIVE, "contract-types", "--dest", str(self.archive)])
-        self._step("perp klines (all perps)", self._monthly("klines-1d", (), self.archive))
+        self.record_ask(self._step("perp klines (all perps)", self._monthly("klines-1d", (), self.archive)))
         perps = json.loads((self.archive / "symbols.json").read_text())
         contract_types = json.loads((self.archive / "contract_types.json").read_text())["contract_types"]
         spot_listing = set(json.loads((self.spot_archive / "symbols.json").read_text()))
