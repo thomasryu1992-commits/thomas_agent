@@ -1,8 +1,9 @@
-"""P2 on the top-10 book, up to the doors that read no return.
+"""P2 on the top-10 book: the doors that read no return, and its one measurement.
 
-``docs/proposals/STRATEGY_DISCOVERY_LOOP_V0.1.md`` section 246 (this registration), on the frame of section 226.2
-(4) and (5) and the name written in section 228.7. **No return of any book is computed here**: the command builds
-weekly weights and counts, and stops.
+``docs/proposals/STRATEGY_DISCOVERY_LOOP_V0.1.md`` sections 246 (the doors) and 248 (the measurement), on the frame
+of section 226 and the name written in section 228.7. ``doors`` computes no return of any book: it builds weekly
+weights and counts, and stops. ``measure`` reads P2's return once, on the search span, and judges it on the ladder
+(``top10_ladder``).
 
 - **The score:** over the names the book can rank that week, the rank of the 30-day volume growth plus the reversed
   rank of the 30-day trade-size growth. The book sells the high side (:data:`LONG_HIGH`).
@@ -19,8 +20,14 @@ weekly weights and counts, and stops.
 - **A run that could not read its inputs is not a result:** a leg or a listed variable with no value anywhere in
   the span stops the command with nothing printed. A listed book that has values and was compared at fewer than
   :data:`MIN_COMPARED` decisions is a result: the overlap door is not passed.
-- **Never:** another form, window, leg, side or list of books after a count; a return; the held share (section 225)
-  or any verdict line, which are built only if a return stage is opened.
+- **The measurement** goes the way the recorded null books went: ``strategy_ladder.measure`` on the held-book
+  engine, the whole book with its offset, weekly, the universe's recorded members. The side is the registered one
+  and is never chosen from the data. A second run splits the same net by leg for the sheet; it is not a second
+  measurement, and when its net is not the first run's the sheet is refused and the verdict stands.
+- **What would drop the hypothesis beside the ladder** (the form's line 4): the price leg earns nothing, so that
+  whatever the book makes is funding (:func:`price_carries`).
+- **Never:** another form, window, leg, side or list of books after a count or a result; a second measurement; a
+  control book built from one leg (its return would be a struck variable measured again).
 """
 
 from __future__ import annotations
@@ -47,6 +54,7 @@ from scripts.research import signal_lab as lab  # noqa: E402
 from scripts.research import strategy_ladder as sl  # noqa: E402
 from scripts.research import top10_book as tb  # noqa: E402
 from scripts.research import top10_door as td  # noqa: E402
+from scripts.research import top10_ladder as lad  # noqa: E402
 
 SPEC = "TOP10_PAIR_P2_V0.1"
 SPAN = sl.SPAN
@@ -261,26 +269,117 @@ def without_values(market: xsb.Market, monthly: Mapping[date, Sequence[str]], sp
             if not any(registry[name][1](market, symbol, day) is not None for day, members in days for symbol in members)]
 
 
-# --- the command ----------------------------------------------------------------------------------------------------
+# --- the one measurement (section 248) ------------------------------------------------------------------------------
 
-def _emit(body: Mapping[str, Any], market: xsb.Market) -> None:
-    head = {"measured_at": timeutil.utc_now_iso(), "spec": SPEC, "command": "doors",
-            "span": [d.isoformat() for d in SPAN], "reads": "inputs only: weights and counts, no return",
+def simulated(market: xsb.Market, monthly: Mapping[date, Sequence[str]], reads: Sequence[lab.Variable], score: Scorer,
+              *, long_high: bool, span: tuple[date, date] = SPAN) -> dict[str, Any]:
+    """The book on ``score`` through the engine the null books went through, then once more split by leg. Returns
+    the first run's report and rows, the weekly log, and the split run's rows. The split run only describes: when
+    it fails its rows are empty and the reason is kept, and the first run stands as it is."""
+    log: list[tuple[date, dict[str, Any]]] = []
+    targets: dict[date, dict[str, float]] = {}
+
+    def weigher(market_: xsb.Market, members: Sequence[str], day: date, signal: str,
+                *, seed: str | None = None) -> dict[str, float]:
+        if not members:
+            return {}
+        weights, parts = week(market_, members, day, reads, score, long_high=long_high, offset=True)
+        log.append((day, parts))
+        targets[day] = weights
+        return weights
+
+    def leg_of(symbol: str, decision: date) -> str:
+        if symbol == sl.HEDGE:
+            return lad.leg_name("bitcoin", symbol)
+        return lad.leg_name("long" if targets.get(decision, {}).get(symbol, 0.0) > 0 else "short", symbol)
+
+    seen: dict[str, Any] = {}
+
+    def held(*args: Any, **kwargs: Any) -> Any:
+        seen["sim"] = sl.simulate_held(*args, **kwargs)
+        return seen["sim"]
+
+    report = sl.measure(market, weigher, span, simulate=held, monthly=monthly)
+    daily, first_log = seen["sim"]["daily"], list(log)
+    again = lad.report(daily, span)
+    if any(report[key] != again[key] for key in report):
+        raise ValueError("the ladder module does not read the rows as strategy_ladder.measure does")
+    log.clear()
+    try:
+        split, failed = sl.simulate_held(market, bs.CADENCE, monthly, start=span[0], end=span[1], weigher=weigher,
+                                         leg_of=leg_of)["daily"], None
+    except Exception as error:      # the verdict's rows are already in hand
+        split, failed = {}, f"{type(error).__name__}: {error}"
+    return {"report": report, "daily": daily, "log": first_log, "legs_daily": split, "split_failed": failed}
+
+
+def price_carries(daily: Mapping[date, Mapping[str, float]], span: tuple[date, date] = SPAN) -> dict[str, Any]:
+    """The form's line 4, sign (c): the hypothesis is a price reversal, so the price leg must earn. Read on the
+    measurement's own rows at the held share (``strategy_ladder.book_legs``: complete months, on total position, the
+    percent as it prints it, to four places); at or under zero the sign shows and the hypothesis is dropped
+    whatever the ladder says."""
+    price = sl.book_legs(lad.scaled(daily), span)["annual_pct"]["price"]
+    return {"price_annual_pct": price, "shows": price is None or price <= 0}
+
+
+def _rows(daily: Mapping[date, Mapping[str, Any]]) -> dict[str, Any]:
+    return {day.isoformat(): {k: (v if k != "legs" else dict(sorted(v.items()))) for k, v in row.items()}
+            for day, row in sorted(daily.items())}
+
+
+def measure_p2(market: xsb.Market, monthly: Mapping[date, Sequence[str]], fixed: Mapping[str, Mapping[str, Any]],
+               span: tuple[date, date] = SPAN) -> dict[str, Any]:
+    """The registered measurement: P2 once on the span, the four rungs, line 4's sign, then the sheet. The verdict
+    is written before the sheet and does not depend on it. Both runs' rows and the weekly log are kept in the
+    output, so anything read later comes from the file and never from another simulation."""
+    registry = lab.variables()
+    reads = [registry[name][1] for name, _way in LEGS]
+    run = simulated(market, monthly, reads, rank_sum, long_high=LONG_HIGH, span=span)
+    ladder = lad.verdict(run["daily"], lad.null_sharpes(fixed), span, candidates=1)
+    sign = price_carries(run["daily"], span)
+    passes = ladder["passes"] and not sign["shows"]
+    body = {"outcome": "PASS" if passes else "CLOSED", "ladder": ladder, "line4_price_carries": sign,
+            "closed_by": ladder["missed"] + (["line4_price_carries"] if sign["shows"] else []),
+            "score": {"legs": [list(leg) for leg in LEGS], "long_high": LONG_HIGH}, "candidates_this_round": 1}
+    try:
+        body["sheet"] = lad.sheet(run["daily"], run["legs_daily"], run["log"], fixed, span)
+    except Exception as error:      # the sheet describes; it never takes the verdict down with it
+        body["sheet"] = {"refused": f"the sheet could not be built: {type(error).__name__}: {error}"}
+    if run["split_failed"]:
+        body["sheet"]["split_failed"] = run["split_failed"]
+    body["rows"] = {"daily": _rows(run["daily"]), "legs_daily": _rows(run["legs_daily"]),
+                    "log": [[day.isoformat(), parts] for day, parts in run["log"]]}
+    return body
+
+
+# --- the commands ---------------------------------------------------------------------------------------------------
+
+READS = {"doors": "inputs only: weights and counts, no return",
+         "measure": "P2's return on the search span, once; the recorded null file"}
+
+
+def _emit(body: Mapping[str, Any], market: xsb.Market, command: str) -> None:
+    head = {"measured_at": timeutil.utc_now_iso(), "spec": SPEC, "command": command,
+            "span": [d.isoformat() for d in SPAN], "reads": READS[command],
             **xsb.provenance(), "last_day_read": lab.last_day(market).isoformat()}
     print(json.dumps({**head, **body}, indent=1, sort_keys=True))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="top10_pair", description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("doors",))
+    parser.add_argument("command", choices=("doors", "measure"))
     parser.add_argument("--cache", type=Path, default=None, help="default: $RESEARCH_CACHE")
     parser.add_argument("--members", type=Path, default=None, help="the recorded members-top10.json")
+    parser.add_argument("--null", type=Path, default=None, help="measure: the recorded top10book/null.json")
     args = parser.parse_args(argv)
-    if args.members is None:
-        print("refused: doors needs --members", file=sys.stderr)
+    needs = ("members", "null") if args.command == "measure" else ("members",)
+    missing = [f"--{name}" for name in needs if getattr(args, name) is None]
+    if missing:
+        print(f"refused: {args.command} needs {', '.join(missing)}", file=sys.stderr)
         return EXIT_USAGE
     try:
         recorded = json.loads(args.members.read_text(encoding="utf-8"))
+        fixed = lad.read_null(args.null) if args.command == "measure" else None
     except (OSError, ValueError) as error:
         print(f"refused: cannot read an input file: {error}", file=sys.stderr)
         return EXIT_USAGE
@@ -304,8 +403,8 @@ def main(argv: list[str] | None = None) -> int:
     if empty:
         print(f"BLOCKED: no value anywhere in the span for {', '.join(empty)}; nothing is counted", file=sys.stderr)
         return EXIT_BLOCKED
-    body = doors(market, monthly)
-    _emit(body, market)
+    body = doors(market, monthly) if fixed is None else measure_p2(market, monthly, fixed)
+    _emit(body, market, args.command)
     return EXIT_OK if body["outcome"] == "PASS" else EXIT_BLOCKED
 
 

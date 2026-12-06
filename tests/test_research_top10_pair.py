@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from datetime import date, timedelta
@@ -12,6 +13,7 @@ from scripts.research import cross_section_basket as xsb
 from scripts.research import strategy_ladder as sl
 from scripts.research import top10_book as tb
 from scripts.research import top10_door as td
+from scripts.research import top10_ladder as lad
 from scripts.research import top10_pair as tp
 
 WORLD_SPAN = (date(2021, 7, 1), date(2022, 6, 30))
@@ -280,3 +282,164 @@ def test_the_outcome_names_the_first_door_not_passed(monkeypatch):
         monkeypatch.setattr(tp, "overlap", lambda *a, **k: {"passes": closed is None})
         out = tp.doors(market, monthly, WORLD_SPAN)
         assert (out["outcome"], out["closed_at"]) == (("PASS", None) if closed is None else ("CLOSED", closed))
+
+
+# --- the one measurement (section 248) ------------------------------------------------------------------------------
+
+
+def _toy_null(tmp_path, monkeypatch):
+    books = {f"t10b_fixed_{k:03d}": {"annual_sharpe": k / 1000 - 5, "cost_pct": 1.0, "funding_pct": 0.5,
+                                     "max_drawdown": -0.2, "monthly_net": [0.01, -0.02]} for k in range(300)}
+    path = tmp_path / "null.json"
+    path.write_text(json.dumps({"books": books}), encoding="utf-8")
+    monkeypatch.setattr(lad, "NULL_SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
+    return path
+
+
+def test_one_variable_through_the_measurement_is_the_null_books_own_row():
+    market, _ = _world()
+    monthly = td.monthly_top10(market, WORLD_SPAN)
+    read = td.planted(monthly, 1.0, 3, "fixed")
+    theirs = tb.one_book(market, monthly, read, WORLD_SPAN)
+    run = tp.simulated(market, monthly, [read], tp.first_value, long_high=theirs["long"] == "high", span=WORLD_SPAN)
+    ours = lad.report(run["daily"], WORLD_SPAN)
+    assert ours["annual_sharpe"] == theirs["annual_sharpe"] and ours["cost_pct"] == theirs["cost_pct"]
+    assert ours["total_position_annual_pct"] == theirs["total_position_annual_pct"] and ours["funding_pct"] == theirs["funding_pct"]
+    assert ours["max_drawdown"] == theirs["max_drawdown"], "the same engine, book, members and costs as a null book"
+    assert sl.bs.annual_sharpe(run["daily"], *WORLD_SPAN)[1] == theirs["monthly_net"]
+    stood = [parts for _, parts in run["log"] if parts]
+    assert round(len(stood) / len(run["log"]), 4) == theirs["stood_share"]
+    assert {k: v for k, v in run["report"].items()} == {k: ours[k] for k in run["report"]}, "strategy_ladder.measure's report"
+    other = tp.simulated(market, monthly, [read], tp.first_value, long_high=theirs["long"] != "high", span=WORLD_SPAN)
+    assert lad.report(other["daily"], WORLD_SPAN)["annual_sharpe"] != theirs["annual_sharpe"], "the side is given, not chosen"
+
+
+def test_the_split_run_is_the_same_book_and_its_legs_are_the_three_sides():
+    market, _ = _world()
+    monthly = td.monthly_top10(market, WORLD_SPAN)
+    run = tp.simulated(market, monthly, _legs(), tp.rank_sum, long_high=tp.LONG_HIGH, span=WORLD_SPAN)
+    assert lad.legs_hold(run["daily"], run["legs_daily"])["holds"]
+    assert all("legs" not in row for row in run["daily"].values()), "the verdict run is the plain one"
+    names = {leg for row in run["legs_daily"].values() for leg in row["legs"]}
+    assert {leg.split("|")[0] for leg in names} == set(lad.SIDES) and "bitcoin|BTCUSDT" in names
+    assert not any(leg.endswith("|BTCUSDT") and not leg.startswith("bitcoin") for leg in names), "Bitcoin is one leg"
+    assert len(run["log"]) == len(tp.decisions(monthly, WORLD_SPAN)), "one log line a decision, from the first run only"
+    day, weights = next((d, w) for d, m in tp.decisions(monthly, WORLD_SPAN)
+                        if (w := tp.week(market, m, d, _legs(), tp.rank_sum, long_high=tp.LONG_HIGH, offset=True)[0]))
+    entered = set(run["legs_daily"][day + timedelta(days=1)]["legs"])
+    assert entered == {lad.leg_name("bitcoin" if s == "BTCUSDT" else "long" if w > 0 else "short", s) for s, w in weights.items()}
+    assert any(leg.startswith("long|") for leg in entered) and any(leg.startswith("short|") for leg in entered)
+
+
+def test_the_price_sign_reads_the_measurements_rows_and_shows_at_or_under_zero():
+    day = date(2021, 3, 1)
+    carried = {day: {"gross": -0.01, "cost": 0.0, "funding": 0.05, "net": 0.04}}
+    assert tp.price_carries(carried, sl.SPAN) == {"price_annual_pct": -0.0605, "shows": True}, "as book_legs prints it"
+    assert tp.price_carries(carried, sl.SPAN)["price_annual_pct"] == round(sl.book_legs(carried, sl.SPAN)["annual_pct"]["price"] * 0.6052, 4)
+    nothing = {day: {"gross": 0.0, "cost": 0.0, "funding": 0.05, "net": 0.05}}
+    assert tp.price_carries(nothing, sl.SPAN)["shows"], "exactly zero shows"
+    earned = {day: {"gross": 0.01, "cost": 0.0, "funding": -0.005, "net": 0.005}}
+    assert not tp.price_carries(earned, sl.SPAN)["shows"]
+
+
+def test_the_outcome_needs_every_rung_and_no_sign_and_the_sheet_never_changes_it(monkeypatch):
+    market, _ = _world()
+    monthly = td.monthly_top10(market, WORLD_SPAN)
+    fixed = {f"t10b_fixed_{k:03d}": {"annual_sharpe": -9.0, "cost_pct": 1.0, "funding_pct": 0.5, "max_drawdown": -0.2,
+                                     "monthly_net": [0.0, -0.1]} for k in range(300)}
+    real = tp.measure_p2(market, monthly, fixed, WORLD_SPAN)
+    assert real["outcome"] == "CLOSED" and "2b_later_years" in real["closed_by"], "the toy world has no 2023 or 2024"
+    assert "refused" not in real["sheet"] and set(real["rows"]) == {"daily", "legs_daily", "log"}
+    assert len(real["rows"]["daily"]) == len(real["rows"]["legs_daily"]) > 300 and real["candidates_this_round"] == 1
+    assert real["ladder"]["rungs"]["2c_beside_null"]["alpha"] == 0.05 and real["ladder"]["held_share"] == 0.6052
+    own = tp.simulated(market, monthly, _legs(), tp.rank_sum, long_high=False, span=WORLD_SPAN)
+    assert real["rows"]["daily"] == tp._rows(own["daily"]), "the registered score on the registered side, and no other"
+    assert real["rows"]["log"] == [[day.isoformat(), parts] for day, parts in own["log"]]
+    assert real["line4_price_carries"] == tp.price_carries(own["daily"], WORLD_SPAN)
+    assert real["ladder"] == lad.verdict(own["daily"], [-9.0] * 300, WORLD_SPAN, candidates=1)
+    assert real["sheet"] == lad.sheet(own["daily"], own["legs_daily"], own["log"], fixed, WORLD_SPAN)
+    for passes, shows, outcome, closed_by in ((True, False, "PASS", []), (True, True, "CLOSED", ["line4_price_carries"]),
+                                              (False, False, "CLOSED", ["2a_entry"]),
+                                              (False, True, "CLOSED", ["2a_entry", "line4_price_carries"])):
+        monkeypatch.setattr(lad, "verdict", lambda *a, passes=passes, **k: {"passes": passes, "missed": [] if passes else ["2a_entry"]})
+        monkeypatch.setattr(tp, "price_carries", lambda *a, shows=shows, **k: {"shows": shows})
+        out = tp.measure_p2(market, monthly, fixed, WORLD_SPAN)
+        assert (out["outcome"], out["closed_by"]) == (outcome, closed_by)
+    monkeypatch.setattr(lad, "verdict", lambda *a, **k: {"passes": True, "missed": []})
+    monkeypatch.setattr(tp, "price_carries", lambda *a, **k: {"shows": False})
+    monkeypatch.setattr(lad, "sheet", lambda *a, **k: (_ for _ in ()).throw(KeyError("a sheet bug")))
+    out = tp.measure_p2(market, monthly, fixed, WORLD_SPAN)
+    assert out["outcome"] == "PASS" and "KeyError" in out["sheet"]["refused"], "the sheet describes; the verdict stands"
+    monkeypatch.setattr(lad, "sheet", lambda *a, **k: {"refused": "the legs do not sum to the book's net"})
+    assert tp.measure_p2(market, monthly, fixed, WORLD_SPAN)["outcome"] == "PASS"
+
+
+def test_a_split_run_that_fails_leaves_the_verdict_run_and_refuses_only_the_sheet(monkeypatch):
+    market, _ = _world()
+    monthly = td.monthly_top10(market, WORLD_SPAN)
+    fixed = {f"t10b_fixed_{k:03d}": {"annual_sharpe": -9.0, "cost_pct": 1.0, "funding_pct": 0.5, "max_drawdown": -0.2,
+                                     "monthly_net": [0.0, -0.1]} for k in range(300)}
+    whole = tp.measure_p2(market, monthly, fixed, WORLD_SPAN)
+    engine = sl.simulate_held
+
+    def breaks_when_split(*args, **kwargs):
+        if kwargs.get("leg_of") is not None:
+            raise KeyError("a split bug")
+        return engine(*args, **kwargs)
+
+    monkeypatch.setattr(sl, "simulate_held", breaks_when_split)
+    out = tp.measure_p2(market, monthly, fixed, WORLD_SPAN)
+    assert out["ladder"] == whole["ladder"] and out["outcome"] == whole["outcome"] and out["closed_by"] == whole["closed_by"]
+    assert out["rows"]["daily"] == whole["rows"]["daily"] and out["rows"]["legs_daily"] == {}
+    assert out["rows"]["log"] == whole["rows"]["log"] and len(out["rows"]["log"]) > 30, "the first run's log is kept"
+    assert "refused" in out["sheet"] and "KeyError" in out["sheet"]["split_failed"]
+
+
+def test_a_report_the_ladder_reads_differently_stops_the_measurement(monkeypatch):
+    market, _ = _world()
+    monthly = td.monthly_top10(market, WORLD_SPAN)
+    real = lad.report
+    monkeypatch.setattr(lad, "report", lambda daily, span: {**real(daily, span), "cost_pct": -1.0})
+    with pytest.raises(ValueError, match="does not read the rows"):
+        tp.simulated(market, monthly, _legs(), tp.rank_sum, long_high=tp.LONG_HIGH, span=WORLD_SPAN)
+
+
+def test_measure_refuses_without_the_recorded_null_and_runs_end_to_end_with_it(monkeypatch, capsys, tmp_path):
+    market, _ = _world()
+    members = tmp_path / "members.json"
+    members.write_text(json.dumps({"top10": {m.isoformat(): v for m, v in td.monthly_top10(market).items()}}), encoding="utf-8")
+    monkeypatch.setattr(xsb, "_in_sandbox", lambda: True)
+    monkeypatch.setattr(tp.lab, "hold", lambda *a, **k: pytest.fail("no market is loaded for a refused command"))
+    assert tp.main(["measure", "--members", str(members)]) == tp.EXIT_USAGE, "no null file named"
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"books": {}}), encoding="utf-8")
+    assert tp.main(["measure", "--members", str(members), "--null", str(other)]) == tp.EXIT_USAGE, "not the recorded file"
+    assert "sha256" in capsys.readouterr().err
+    null = _toy_null(tmp_path, monkeypatch)
+    asked = {}
+
+    def hold(cache, attach=False, flow=False):
+        asked.update(attach=attach, flow=flow)
+        return market
+
+    monkeypatch.setattr(tp.lab, "hold", hold)
+    monkeypatch.setattr(tb, "one_book", lambda *a, **k: pytest.fail("the side is never chosen from the data"))
+    monkeypatch.setattr(sl, "decision_ics", lambda *a, **k: pytest.fail("the side is never chosen from the data"))
+    code = tp.main(["measure", "--members", str(members), "--null", str(null)])
+    out = json.loads(capsys.readouterr().out)
+    assert asked == {"attach": False, "flow": True} and out["command"] == "measure" and "once" in out["reads"]
+    assert code == tp.EXIT_BLOCKED and out["outcome"] == "CLOSED", "the toy world cannot pass the later years"
+    assert out["ladder"]["held_share"] == 0.6052 and out["ladder"]["rungs"]["2c_beside_null"]["null_books"] == 300
+    assert set(out["ladder"]["rungs"]) == {"2a_entry", "2b_later_years", "2c_beside_null", "3_stability"}
+    assert out["score"] == {"legs": [["volume_growth_30", 1], ["trade_size_growth_30", -1]], "long_high": False}
+    assert set(out["sheet"]) >= {"1_sources", "2_sides", "3_years", "4_coins", "5_turnover", "6_bad_stretches", "7_seat", "beside_null_median"}
+    net = sum(row["net"] for row in out["rows"]["daily"].values())
+    assert sum(sum(row["legs"].values()) for row in out["rows"]["legs_daily"].values()) == pytest.approx(net)
+    monkeypatch.setattr(tp, "measure_p2", lambda *a, **k: {"outcome": "PASS"})
+    assert tp.main(["measure", "--members", str(members), "--null", str(null)]) == tp.EXIT_OK
+    assert json.loads(capsys.readouterr().out)["outcome"] == "PASS"
+    bare, _ = _world()
+    bare.trade_flow = {}
+    monkeypatch.setattr(tp.lab, "hold", lambda cache, attach=False, flow=False: bare)
+    assert tp.main(["measure", "--members", str(members), "--null", str(null)]) == tp.EXIT_BLOCKED
+    assert capsys.readouterr().out == "", "a market without its series: nothing is measured"
