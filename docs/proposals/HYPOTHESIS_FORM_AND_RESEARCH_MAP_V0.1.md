@@ -56,10 +56,10 @@
 | 부류 | 유니버스·주기 | 결과 | 소유 문서 |
 |---|---|---|---|
 | 반전 1일, 모멘텀 7일·30일 | 상위 10 | NULL | `MARKET_NEUTRAL_CROSS_SECTION_V0.1` |
-| 모멘텀 30일 | 상위 30, 주간 | LEAD, 현물 홀드아웃은 미확인. 선별 2027-02 – 05 | `CROSS_SECTION_CARRY_AND_WIDE_MOMENTUM_V0.1`, `CROSS_SECTION_SPOT_HOLDOUT_V0.1`, `MOMENTUM_BASKET_V0.1` |
+| 모멘텀 30일 | 상위 30, 주간 | LEAD, 현물 홀드아웃은 미확인. 선별 2026-11-02 – 2027-01-31 | `CROSS_SECTION_CARRY_AND_WIDE_MOMENTUM_V0.1`, `CROSS_SECTION_SPOT_HOLDOUT_V0.1`, `MOMENTUM_BASKET_V0.1` |
 | 펀딩 수준 캐리 | 상위 30, 주간 | NULL | `CROSS_SECTION_CARRY_AND_WIDE_MOMENTUM_V0.1` |
 | 가격 특성(변동성, 비유동성, 거래대금 증가, MAX, 왜도, 베타) 10회 | 상위 30, 주간 | 전부 미달 | `BASKET_SEARCH_PROTOCOL_V0.1` |
-| 미결제약정 증가, 롱 비중 | 상위 30, 주간 | M04 통과와 확인. 선별 2027-03 – 06 | `METRICS_BASKET_SEARCH_V0.1`, `METRICS_BASKET_SCREEN_V0.1` |
+| 미결제약정 증가, 롱 비중 | 상위 30, 주간 | M04 통과와 확인. 선별 2026-10-05 – 11-30 | `METRICS_BASKET_SEARCH_V0.1`, `METRICS_BASKET_SCREEN_V0.1` |
 | 상위 트레이더 비중, 테이커 매수 비중 | 상위 30, 주간 | 미달 | `FLOW_AND_TREND_SEARCH_V0.1` |
 | 추세 책(지난 수익의 부호) | 상위 30, 주간 | 미달 | `FLOW_AND_TREND_SEARCH_V0.1` |
 | 호가 불균형, 호가 깊이 변화 | 상위 30, 주간, 2023 – 2024 | 미달. 반대 방향은 재지 않는다 | `DEPTH_BASKET_SEARCH_V0.1` |
