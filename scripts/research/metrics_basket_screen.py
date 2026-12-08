@@ -1,4 +1,4 @@
-"""Metrics basket screen: M04 over one fixed four-month forward window.
+"""Metrics basket screen: M04 over one fixed window of days it was never measured on.
 
 ``docs/proposals/METRICS_BASKET_SCREEN_V0.1.md`` (pre-registered; Thomas 2026-11-11: "등록 진행"). The rule is
 ``STRATEGY_SCREEN_GATE_V0.1``: ``SCREEN_KEEP`` when the mean daily net return over the whole window is above zero,
@@ -9,9 +9,11 @@ locked spans were each read once (``METRICS_BASKET_SEARCH_V0.1``), and no day be
   the point-in-time top-:data:`TOP_N` coin perps, each Sunday close, equal weights, the engine's costs and funding.
 - **Window:** :data:`SCREEN_WINDOW` only. It starts flat; the first basket is decided at the Sunday close the day
   before it, from that month's members. Every leg is closed at the last day's close; later bars are not read.
+  Moved 2026-12-08 from 2027-03-01..2027-06-30 to the first days after M04's locked span, which ended 2026-09-30
+  (``METRICS_BASKET_SCREEN_V0.1`` "수정 (2026-12-08)"): the window was already past, and none of it had been read.
 - **Coverage before any return** (a file not fetched yet looks like a coin nobody can rank, the M03 trap):
-  1. klines reach the window's last day and hold at least ``TOP_N`` perps in every window month and the month
-     before, else ``NOT_YET``;
+  1. klines reach the window's last day and hold at least ``TOP_N`` perps in every month from the day before
+     the window (the first basket's day) through its last day, else ``NOT_YET``;
   2. an archive-wide kline hole inside the window or the 31 days before it is ``BLOCKED`` (no rule registered);
   3. a member's traded day (quote volume above zero) inside its month's part of the window, or the week after it,
      needs a funding settlement, unless that month's funding file is on disk (the archive was asked and has none
@@ -20,8 +22,8 @@ locked spans were each read once (``METRICS_BASKET_SEARCH_V0.1``), and no day be
      daily metrics row, unless the archive was asked and does not serve that day (``missing.json``), else
      ``NOT_YET``; and those excused days must have been asked again after the window closed (``refresh`` records
      it), because a day asked before the archive publishes it would otherwise stay excused for good;
-  5. every month the screen reads, from the month that ranks February's universe through the window's last
-     month, must have been asked of the archive again on or after its last day plus a week, with every listed
+  5. every month the screen reads, from the month that ranks the first basket's universe through the window's
+     last month, must have been asked of the archive again on or after its last day plus a week, with every listed
      file fetched, else ``NOT_YET`` (``momentum_basket_screen.asks_shortfall``, the one owner; added 2026-12-04,
      before the window opened: a perp whose month file is not on disk yet reads as a delisted coin).
 - **Shown, never judged:** the mean of eight seeded random baskets and the split the diagnostic fixed (price,
@@ -59,7 +61,7 @@ SPEC = sc.SPEC
 MODEL = "METRICS_BASKET_SCREEN_V0.1"
 STRATEGY = "M04"
 TOP_N = bs.TOP_N
-SCREEN_WINDOW = (date(2027, 3, 1), date(2027, 6, 30))
+SCREEN_WINDOW = (date(2026, 10, 5), date(2026, 11, 30))  # moved to days never read, already past (2026-12-08)
 LOOKBACK_DAYS = ms.PLAN_LOOKBACK          # the 30 days a feature reads before a decision
 PUBLICATION_LAG_DAYS = 3                  # the archive served day D-2 and not D-1 on 2026-11-11; never ask younger
 RANDOM_SEEDS = xsb.RANDOM_SEEDS
@@ -68,8 +70,12 @@ REFRESH_MARKER = "screen_refresh.json"    # beside ``missing.json``: how far the
 
 
 def universes(market: xsb.Market, start: date, end: date) -> dict[date, list[str]]:
-    """The window months' members and the month before's, ranked as every measurement of M04 ranked them."""
-    return xsb.universes(market, top_n=TOP_N, start=date(start.year, start.month, 1) - timedelta(days=1), end=end)
+    """The members of every month from the day before the window (the first basket's day) through its end, ranked
+    as every measurement of M04 ranked them. For a window that starts on a month's first day this is
+    ``basket_search``'s table (the month before, then the window's months). Since 2026-12-08 the window starts on
+    the 5th, and the month before it is not named: no decision reads it, ``refresh`` fetches nothing for it, and
+    its ranking month is outside the asked-again rule."""
+    return xsb.universes(market, top_n=TOP_N, start=start - timedelta(days=1), end=end)
 
 
 def _month_end(first: date) -> date:
@@ -185,7 +191,7 @@ def read_refreshed_through(cache: Path) -> date | None:
 # --- the host side: fetch what the window needs ------------------------------------------------------------
 
 def nameable_months(market: xsb.Market, start: date, end: date) -> list[date]:
-    """The month before the window and the window months whose universe the klines on disk can already name."""
+    """The months from the day before the window through its end whose universe the klines on disk can already name."""
     last = max((max(bars) for bars in market.bars.values() if bars), default=None)
     return [m for m in xsb.month_starts(start - timedelta(days=1), end)
             if last is not None and m - timedelta(days=1) <= last]
