@@ -14,10 +14,11 @@ writes nothing, and it reads no day before the window as a result: the past was 
   member with fewer than :data:`MIN_VOL_RETURNS` daily returns in those 30 days, or none that vary, is not ranked.
 - **Costs and funding:** ``cross_section_basket.simulate``'s, unchanged.
 - **Window:** :data:`SCREEN_WINDOW` only. It starts flat; the first basket is decided at the last Sunday close on
-  or before the day before the window. Every leg is closed at the last day's close.
+  or before the day before the window. Every leg is closed at the last day's close. Moved 2026-12-08, before any
+  day of either window, from 2027-02-01..2027-05-31 (``MOMENTUM_BASKET_V0.1`` "수정 (2026-12-08)").
 - **Coverage before any return.** A month not fetched yet looks like delisted coins and unpaid funding, so:
-  1. the kline archive must reach the window's last day and hold at least ``TOP_N`` perps in every window month
-     and in the month before it, else ``NOT_YET``;
+  1. the kline archive must reach the window's last day and hold at least ``TOP_N`` perps in every month from
+     the day before the window (the first basket's day) through its last day, else ``NOT_YET``;
   2. a day missing from the klines of a quarter of the perps alive across it (an archive hole,
      ``FUNDING_BASIS_V0.2`` §10) inside the window or the 31 days before it is ``BLOCKED``: the basket would read
      it as every leg ending, and no rule for it is registered here;
@@ -66,7 +67,7 @@ SIGNAL = "S-MOM30"
 TOP_N = 30
 VOL_LOOKBACK_DAYS = xsb.SIGNALS[SIGNAL]["lookback"]      # the signal's own 30 days: no second window is chosen
 MIN_VOL_RETURNS = 20
-SCREEN_WINDOW = (date(2027, 2, 1), date(2027, 5, 31))
+SCREEN_WINDOW = (date(2027, 1, 4), date(2027, 4, 30))    # moved up before any day of it (2026-12-08)
 RANDOM_SEEDS = xsb.RANDOM_SEEDS
 HELD_OVER_DAYS = 7                        # a leg decided in one month is held at most a week into the next
 ASKS_FILENAME = "month_asks.json"         # beside the contract types: when each month's klines were last asked for
@@ -116,7 +117,8 @@ def _month_end(first: date) -> date:
 
 
 def universes(market: xsb.Market, start: date, end: date) -> dict[date, list[str]]:
-    """The window months' members and the month before's (its last Sunday decides the first basket)."""
+    """The members of every month from the day before the window through its end: that day's Sunday close decides
+    the first basket, from its own month's members (the month before, when the window starts on a first)."""
     return xsb.universes(market, top_n=TOP_N, start=_month(start - timedelta(days=1)), end=end)
 
 
@@ -160,7 +162,8 @@ def funding_shortfall(market: xsb.Market, monthly: Mapping[date, Sequence[str]],
 
 def months_read(start: date, end: date) -> list[date]:
     """The months whose klines a screen over [start, end] reads: from the days that rank its first universe (the
-    month before the window's, ranked on the :data:`xsb.VOLUME_LOOKBACK_DAYS` before it) through the last month."""
+    month of the day before the window, ranked on the :data:`xsb.VOLUME_LOOKBACK_DAYS` before it) through the last
+    month."""
     first_universe = _month(start - timedelta(days=1))
     return xsb.month_starts(first_universe - timedelta(days=xsb.VOLUME_LOOKBACK_DAYS), end)
 

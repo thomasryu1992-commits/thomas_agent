@@ -54,7 +54,7 @@ def _market(*, flip: bool = False, last: date = W1, symbols: int = N) -> xsb.Mar
 
 
 def test_the_window_is_the_registered_one_and_cannot_be_moved():
-    assert mb.SCREEN_WINDOW == (date(2027, 2, 1), date(2027, 5, 31))
+    assert mb.SCREEN_WINDOW == (date(2027, 1, 4), date(2027, 4, 30))   # moved 2026-12-08, before any day of it
     assert (W0 - timedelta(days=1)).weekday() == xsb.SUNDAY      # the first basket is decided the day before
     with pytest.raises(SystemExit):
         mb.main(["run", "--start", "2026-12-01"])
@@ -140,7 +140,7 @@ def _assert_not_yet_without_returns(out: dict) -> None:
 def test_klines_short_of_the_last_day_are_not_yet():
     out = _screen(_market(last=W1 - timedelta(days=1)))
     _assert_not_yet_without_returns(out)
-    assert out["short"] == ["klines through 2027-05-30"]
+    assert out["short"] == ["klines through 2027-04-29"]
 
 
 def test_a_month_with_too_few_perps_is_not_yet():
@@ -160,7 +160,7 @@ def test_a_members_missing_funding_month_is_not_yet_and_named():
     _assert_not_yet_without_returns(out)
     assert out["short"] == ["S04USDT funding 2027-04: 30 day(s)"]
     assert "S04USDT" in mb.funding_plan(market, W0, W1)["2027-04"]
-    assert sorted(mb.funding_plan(market, W0, W1)) == ["2027-02", "2027-03", "2027-04", "2027-05"]
+    assert sorted(mb.funding_plan(market, W0, W1)) == ["2027-01", "2027-02", "2027-03", "2027-04"]
 
 
 def _judged(market, **kw):
@@ -239,8 +239,9 @@ def test_an_archive_wide_hole_blocks():
 
 def test_the_months_read_start_with_the_one_that_ranks_the_first_universe():
     assert [m.strftime("%Y-%m") for m in mb.months_read(W0, W1)] == [
-        "2026-12", "2027-01", "2027-02", "2027-03", "2027-04", "2027-05"]
+        "2026-12", "2027-01", "2027-02", "2027-03", "2027-04"]
     assert mb.ASK_LAG_DAYS == 7
+    assert min(mb.universes(_market(), W0, W1)) == date(2027, 1, 1)    # no universe before the first basket's is named
     # the first basket's universe (January's) is ranked on December's last thirty days and needs its last bar
     market = _market()
     assert "S03USDT" in mb.universes(market, W0, W1)[date(2027, 1, 1)]
@@ -257,8 +258,7 @@ def test_without_a_record_no_month_was_asked_again_and_nothing_is_judged():
             "klines 2027-01: not asked again on or after 2027-02-07 (last asked None)",
             "klines 2027-02: not asked again on or after 2027-03-07 (last asked None)",
             "klines 2027-03: not asked again on or after 2027-04-07 (last asked None)",
-            "klines 2027-04: not asked again on or after 2027-05-07 (last asked None)",
-            "klines 2027-05: not asked again on or after 2027-06-07 (last asked None)"]
+            "klines 2027-04: not asked again on or after 2027-05-07 (last asked None)"]
     assert mb.screen(_market())["status"] == mb.NOT_YET              # the default is no record, never an excuse
 
 
@@ -352,14 +352,14 @@ def test_plan_and_run_read_the_record_beside_the_contract_types(monkeypatch, tmp
     assert mb.main(["plan", *where]) == mb.EXIT_OK
     plan = json.loads(capsys.readouterr().out)
     short = plan["short"]
-    assert len(short) == 6 and all("not asked again" in line for line in short)
+    assert len(short) == 5 and all("not asked again" in line for line in short)
     assert plan["funding"] is None                 # no member is named from a month that may still be filling
     assert mb.main(["run", "--json", *where]) == mb.EXIT_OK
     assert json.loads(capsys.readouterr().out)["status"] == mb.NOT_YET
     _record(tmp_path, _asked())
     assert mb.main(["plan", *where]) == mb.EXIT_OK
     plan = json.loads(capsys.readouterr().out)
-    assert plan["short"] == [] and sorted(plan["funding"]) == ["2027-02", "2027-03", "2027-04", "2027-05"]
+    assert plan["short"] == [] and sorted(plan["funding"]) == ["2027-01", "2027-02", "2027-03", "2027-04"]
     assert mb.main(["run", "--json", *where]) == mb.EXIT_OK
     assert json.loads(capsys.readouterr().out)["status"] == mb.JUDGED
 
