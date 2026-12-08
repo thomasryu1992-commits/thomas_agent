@@ -1,5 +1,5 @@
 """Momentum basket screen: the 30-day cross-sectional momentum basket, sized by inverse volatility, over one fixed
-four-month forward window.
+window of days it was never measured on.
 
 ``docs/proposals/MOMENTUM_BASKET_V0.1.md`` (pre-registered; Thomas 2026-11-10). The rule is
 ``STRATEGY_SCREEN_GATE_V0.1``: ``SCREEN_KEEP`` when the mean daily net return over the whole window is above zero,
@@ -14,8 +14,9 @@ writes nothing, and it reads no day before the window as a result: the past was 
   member with fewer than :data:`MIN_VOL_RETURNS` daily returns in those 30 days, or none that vary, is not ranked.
 - **Costs and funding:** ``cross_section_basket.simulate``'s, unchanged.
 - **Window:** :data:`SCREEN_WINDOW` only. It starts flat; the first basket is decided at the last Sunday close on
-  or before the day before the window. Every leg is closed at the last day's close. Moved 2026-12-08, before any
-  day of either window, from 2027-02-01..2027-05-31 (``MOMENTUM_BASKET_V0.1`` "수정 (2026-12-08)").
+  or before the day before the window. Every leg is closed at the last day's close. Moved 2026-12-08 from
+  2027-02-01..2027-05-31 to the first days after the one measurement of this basket, which ended 2026-10-30
+  (``MOMENTUM_BASKET_V0.1`` "수정 (2026-12-08)"): part of the window was already past, and none of it had been read.
 - **Coverage before any return.** A month not fetched yet looks like delisted coins and unpaid funding, so:
   1. the kline archive must reach the window's last day and hold at least ``TOP_N`` perps in every month from
      the day before the window (the first basket's day) through its last day, else ``NOT_YET``;
@@ -67,7 +68,7 @@ SIGNAL = "S-MOM30"
 TOP_N = 30
 VOL_LOOKBACK_DAYS = xsb.SIGNALS[SIGNAL]["lookback"]      # the signal's own 30 days: no second window is chosen
 MIN_VOL_RETURNS = 20
-SCREEN_WINDOW = (date(2027, 1, 4), date(2027, 4, 30))    # moved up before any day of it (2026-12-08)
+SCREEN_WINDOW = (date(2026, 11, 2), date(2027, 1, 31))   # moved to days never read, some already past (2026-12-08)
 RANDOM_SEEDS = xsb.RANDOM_SEEDS
 HELD_OVER_DAYS = 7                        # a leg decided in one month is held at most a week into the next
 ASKS_FILENAME = "month_asks.json"         # beside the contract types: when each month's klines were last asked for

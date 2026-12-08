@@ -24,8 +24,8 @@ own rules (checksums, skip-if-present, the IP weight budget, the factory window)
    month through ``--month 2027-04``, one month past the funding-basis window.
 6. The metrics basket screen's own files (``METRICS_BASKET_SCREEN_V0.1.md``): ``metrics_basket_screen refresh``
    fetches the daily ``metrics`` files and the funding months its window's members need, as far as the klines can
-   name members, then rebuilds the daily values. It finds nothing to do before the 2026-12 klines exist; its window
-   ends 2027-04-30 (moved 2026-12-08), so this command runs for every month through ``--month 2027-04``.
+   name members, then rebuilds the daily values. Its window is 2026-10-05..2026-11-30 since 2026-12-08, already
+   over: the first run after that change fetches what the window needs, and later runs find the files present.
 7. The spread observation's coverage, one line (``SPREAD_OBSERVATION_V0.1.md`` P5): the days held and the days short
    of a full day's samples. It fetches nothing; a sampler that stopped shows here at the latest.
 

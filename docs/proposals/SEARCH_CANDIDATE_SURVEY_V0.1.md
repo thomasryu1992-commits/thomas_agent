@@ -21,10 +21,10 @@
 | 부류 | 기록 | 결과 |
 |---|---|---|
 | 횡단면 반전 1일 | `MARKET_NEUTRAL_CROSS_SECTION_V0.1` | NULL, 비용에 먹힘 |
-| 횡단면 모멘텀 7일·30일 | 같은 문서, `CROSS_SECTION_CARRY_AND_WIDE_MOMENTUM_V0.1`, `MOMENTUM_BASKET_V0.1` | 30일은 상위 30에서 LEAD, 현물 홀드아웃은 미확인. 선별 등록(2027-01-04 – 04-30) |
+| 횡단면 모멘텀 7일·30일 | 같은 문서, `CROSS_SECTION_CARRY_AND_WIDE_MOMENTUM_V0.1`, `MOMENTUM_BASKET_V0.1` | 30일은 상위 30에서 LEAD, 현물 홀드아웃은 미확인. 선별 등록(2026-11-02 – 2027-01-31) |
 | 펀딩 수준 캐리 | `CROSS_SECTION_CARRY_AND_WIDE_MOMENTUM_V0.1` | NULL |
 | 가격 특성 10회(변동성, 비유동성, 거래대금 증가, MAX, 왜도, 베타) | `BASKET_SEARCH_PROTOCOL_V0.1` | 전부 미달(최고 0.716) |
-| 미결제약정·롱 비중 | `METRICS_BASKET_SEARCH_V0.1` | M04 통과, 선별 등록(2027-01-04 – 04-30) |
+| 미결제약정·롱 비중 | `METRICS_BASKET_SEARCH_V0.1` | M04 통과, 선별 등록(2026-10-05 – 11-30) |
 | 상위 트레이더·테이커 흐름 | `FLOW_AND_TREND_SEARCH_V0.1` | 미달(−0.769, 0.782, 0.575) |
 | 추세 책 | 같은 문서 | 미달(초과 0.056, −0.365) |
 | 호가 불균형·깊이 변화 | `DEPTH_BASKET_SEARCH_V0.1` | 미달(−1.652, 0.838). 반대 방향은 재지 않는다 |

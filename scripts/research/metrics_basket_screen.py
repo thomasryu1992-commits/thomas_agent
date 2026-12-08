@@ -1,4 +1,4 @@
-"""Metrics basket screen: M04 over one fixed four-month forward window.
+"""Metrics basket screen: M04 over one fixed window of days it was never measured on.
 
 ``docs/proposals/METRICS_BASKET_SCREEN_V0.1.md`` (pre-registered; Thomas 2026-11-11: "등록 진행"). The rule is
 ``STRATEGY_SCREEN_GATE_V0.1``: ``SCREEN_KEEP`` when the mean daily net return over the whole window is above zero,
@@ -9,8 +9,8 @@ locked spans were each read once (``METRICS_BASKET_SEARCH_V0.1``), and no day be
   the point-in-time top-:data:`TOP_N` coin perps, each Sunday close, equal weights, the engine's costs and funding.
 - **Window:** :data:`SCREEN_WINDOW` only. It starts flat; the first basket is decided at the Sunday close the day
   before it, from that month's members. Every leg is closed at the last day's close; later bars are not read.
-  Moved 2026-12-08, before any day of either window, from 2027-03-01..2027-06-30
-  (``METRICS_BASKET_SCREEN_V0.1`` "수정 (2026-12-08)").
+  Moved 2026-12-08 from 2027-03-01..2027-06-30 to the first days after M04's locked span, which ended 2026-09-30
+  (``METRICS_BASKET_SCREEN_V0.1`` "수정 (2026-12-08)"): the window was already past, and none of it had been read.
 - **Coverage before any return** (a file not fetched yet looks like a coin nobody can rank, the M03 trap):
   1. klines reach the window's last day and hold at least ``TOP_N`` perps in every month from the day before
      the window (the first basket's day) through its last day, else ``NOT_YET``;
@@ -61,7 +61,7 @@ SPEC = sc.SPEC
 MODEL = "METRICS_BASKET_SCREEN_V0.1"
 STRATEGY = "M04"
 TOP_N = bs.TOP_N
-SCREEN_WINDOW = (date(2027, 1, 4), date(2027, 4, 30))    # moved up before any day of it (2026-12-08)
+SCREEN_WINDOW = (date(2026, 10, 5), date(2026, 11, 30))  # moved to days never read, already past (2026-12-08)
 LOOKBACK_DAYS = ms.PLAN_LOOKBACK          # the 30 days a feature reads before a decision
 PUBLICATION_LAG_DAYS = 3                  # the archive served day D-2 and not D-1 on 2026-11-11; never ask younger
 RANDOM_SEEDS = xsb.RANDOM_SEEDS
@@ -73,7 +73,7 @@ def universes(market: xsb.Market, start: date, end: date) -> dict[date, list[str
     """The members of every month from the day before the window (the first basket's day) through its end, ranked
     as every measurement of M04 ranked them. For a window that starts on a month's first day this is
     ``basket_search``'s table (the month before, then the window's months). Since 2026-12-08 the window starts on
-    the 4th, and the month before it is not named: no decision reads it, ``refresh`` fetches nothing for it, and
+    the 5th, and the month before it is not named: no decision reads it, ``refresh`` fetches nothing for it, and
     its ranking month is outside the asked-again rule."""
     return xsb.universes(market, top_n=TOP_N, start=start - timedelta(days=1), end=end)
 
