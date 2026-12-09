@@ -148,7 +148,9 @@ SCRIPT_KEEP = {
                         "ISSUED", "_IDX", "issued_index", "link_conflict"},   # 11-19: clip link vs the issued link of the same product
     "affiliate_place": {"VAULT", "NAVER", "AFF", "ASSETS", "SLOT", "AI_TERM_RX", "V13_SCENE_RX", "V13_RUN_RX", "MODEL_FROM", "FIRSTHAND_RX",
                         "has_ai_story", "stock_key", "stock_files", "OK_CLUSTER", "OFF_STOCK", "NAVER_ME", "_norm",
-                        "AFFILIATE_POLICY_VERSION", "HOLD_F", "editorial_holds", "context", "readiness"},
+                        "AFFILIATE_POLICY_VERSION", "HOLD_F", "editorial_holds", "context", "readiness",
+                        # 12-09 Thomas: the money_framing gate (a price split per day/post/item framed as the post's point)
+                        "PER_UNIT", "PER_UNIT_RX", "CONSUMABLE_RX", "PER_TABLE_RX", "_money_div", "money_framing"},
     "watch_rules": {"UTC", "KST", "ROUTINE_MAX_H", "ROUTINES", "DAILY_DEADLINE", "WEEKLY_DEADLINE", "RUN_HEADER",
                     "RUN_EXIT", "run_blocks", "last_sunday", "TEMPLATE_LINE"},
 }
