@@ -79,6 +79,28 @@ core thin while lanes grow, stated as rules:
   `.claude/hooks/guard-local-only.sh` and the `Read` deny rules in `.claude/settings.json` are a
   tripwire, **not a boundary**. Claude runs as root and the docker group reaches every mount, so this
   rule is what holds until OS separation exists (`docs/history/2026-10-09-local-only-guard.md`).
+- **Toss information reaches Claude through one more surface: a registered research summary**
+  (Thomas 2026-12-13, `docs/history/2026-12-13-equity-perp-toss-research.md`). The equity-perp gap
+  book's Toss-side runs go through one script, `scripts/equity_perp_toss.py`, each run registered in
+  `docs/history/` before it is run. It runs only in Thomas's terminal, in the container that holds
+  the Toss key. Its count and its pulls call Toss's stock-info and candle requests and no account
+  request; its reads (the door, the return read, the window reads) call nothing. It reads nothing
+  under the holdings state. A pull may keep, of what it received, only the bar at each point's end
+  minute and daily bars, in one folder under the state root that its registration names, outside
+  `holdings/` and outside the candle archive. Those are raw Toss prices: the folder leaves the host
+  only inside the encrypted core backup, Claude never opens it, and Thomas deletes it once the book
+  is closed or its last window is judged.
+  What leaves is the summary the registration fixed, cell by cell and floor by floor, and nothing in
+  it may reveal one symbol's or one time point's Toss fact by construction, two cells subtracted
+  included (the H3 test). A price, a gap value, a rank or a per-symbol line never reaches a chat, a
+  model prompt or a channel, and a symbol's name with one Toss fact about it is a per-symbol line.
+  The script holds this before it prints, and sends per-symbol lines to Thomas's terminal on a path
+  of their own. Claude never runs it and never reads its working files; it reads the summary from
+  the one file Thomas hands over. This repository is public: the summary's numbers are not written
+  into it (a document, a PR body, a commit message), only the state words and the file's hash.
+  Another research reading Toss is a new line. All of this rests on Thomas's reading of Toss's
+  data-use policy, which holds while nothing from this research goes to a channel, a blog or
+  anything sold.
 - **Crypto research machinery is open again** (Thomas 2026-10-20, lifting review D3). New templates,
   hypotheses and trials in `crypto/`, and reallocating the mint budget across families, are allowed again.
   Each still goes PR → gates, and a new network read still goes through the env-only gate. Three things
