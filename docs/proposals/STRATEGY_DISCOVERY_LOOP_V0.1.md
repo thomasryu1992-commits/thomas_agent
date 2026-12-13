@@ -22807,3 +22807,103 @@ cd /home/claude/research/handoff/hl-archive-count && echo "c5a74ca69bcf3485a84aa
   - 다른 답: **두지 않기**(실행마다 다시 받는다. 서버에 남는 것이 없고, 문과 수익 읽기가 다른 봉을 볼 수 있으며, 한 실행이 발사를 건너거나 초당 12번쯤으로 받는다).
   - 받은 분을 모두 두는 것, 백업에서 빼는 것, 자리를 바꾸는 것은 말로 받는다.
 - 뒤에 물을 것(아직 묻지 않음): 줄의 마지막 글자(자리, 이름, 날짜, 달력, 두는 길이면 그 글). 봉 세기의 등록문과 PR. 문의 받기의 조각과 등록문.
+
+## 362. 삼백예순둘째 차례 (주식 퍼프 설계, 토스를 부르기 전의 자리 ⑤, 종이, 2026-12-13 11:39Z — 결정 하나를 적고 CLAUDE.md에 넣을 줄의 마지막 글자를 초안으로 적음. 앞선 문단(§331.2의 넘기는 꼴, §359.3, §360.4의 넘기는 길, §360.5, §361.4 – §361.5), main의 CLAUDE.md의 보유 레인 문단, 이력 폴더의 규칙과 이름을 보는 시험의 식, 상태에 쓰는 스크립트를 세는 시험의 머리말과 목록, 가드 훅의 시험의 경우 목록, 피드의 달력 읽기, `scripts/`의 파일 이름, 토스 공개 문서의 달력 쪽(문서 읽는 에이전트를 거침)을 읽음. 토스 API를 부르지 않음, 재지 않음, 받은 것 없음, 저장소 코드 없음, CLAUDE.md를 고치지 않음): 줄의 마지막 글자
+
+이 차례는 전략 후보를 낼 수 없다(§295.1).
+
+### 362.1 결정 (Thomas 2026-12-13)
+
+- §361.6 Q1에 대한 답: **"예, 초안대로"**. 문이 쓸 토스 봉을 서버 디스크에 둔다.
+- 정해진 것:
+  - 받기와 읽기를 가른다. 받기만 토스를 부르고, 문과 수익 읽기는 디스크의 파일만 읽는다.
+  - 두는 것은 점의 끝 분의 봉과 일봉뿐이다.
+  - 자리는 상태 폴더 아래의 새 폴더이고, 보유 폴더와 캔들 아카이브의 밖이다. 그 자리의 파일은 날마다의 암호화된 백업에 실려 호스트 밖으로 간다.
+  - 받은 가격을 서버에 두어도 된다는 것은 Thomas의 읽기다.
+- 정해지지 않은 것: 토스를 부르는 허락, 병합, 줄의 마지막 글자, §361.5의 나머지.
+- 지나간 답: "두지 않기". 다시 내놓지 않는다.
+
+### 362.2 이번에 읽은 사실
+
+| 사실 | 값 | 출처 |
+|---|---|---|
+| 줄이 들어갈 자리 | main의 CLAUDE.md에서 보유 레인 문단("두 면으로만 읽는다")이 끝나는 줄과 "크립토 연구 기계" 문단의 사이 | [확인: main `c06b5a32`의 그 문단] |
+| 그 문단의 끝 줄 | "Claude는 root로 돈다"고 적는다. 이 계정은 uid 2101이고 `/root`를 읽지 못한다(§361.2). 글과 지금이 어긋난다. Thomas의 문단이고 건드리지 않는다 | [확인: 같은 문단] |
+| 이력 파일의 이름 | `YYYY-MM-DD-<소문자-이름>.md`. 날짜는 병합한 날이거나 쓴 날이다. 시험이 이름의 꼴을 본다 | [확인: 이력 폴더의 규칙, 시험의 식] |
+| 상태에 쓰는 스크립트 | 상태 폴더에 쓰는 스크립트는 시험의 목록에 이름이 오르고 상태 가드를 불러야 한다. 읽기만 하는 갈래가 있는 스크립트는 쓰는 자리에서 가드를 부른다 | [확인: 그 시험의 머리말과 목록] |
+| 가장 가까운 있는 꼴 | 리밸런싱 후보 보고서의 스크립트: `scripts/`의 맨 위에 있고, 토스의 원시 시세를 읽으며, Thomas의 터미널에서만 돈다 | [확인: main의 CLAUDE.md의 줄, `scripts/`의 이름] |
+| 가드 훅이 막는 것 | 보유 폴더의 길과 파일 이름, 후보 보고서의 이름, 보유 표의 터미널 전용 갈래, **상태 폴더 전체를 훑는 읽기**(재귀 검색, 찾기, 묶기). 상태 폴더의 다른 파일을 길로 바로 여는 것은 지나간다. 새 폴더의 길도 지나갈 것으로 읽는다 [추정: 지나가는 경우들은 다른 이름의 것이고, 폴더의 이름에 달렸다] | [확인: 훅의 시험의 경우 목록] |
+| 토스의 미국 달력 | 인자는 `date` 하나(미국 날짜)다. 전일 · 당일 · 익일의 정규장 시작과 끝을 준다. **지난 날짜를 받는지, 얼마나 앞까지 받는지는 적혀 있지 않다. 일찍 닫는 날을 반영하는지도 적혀 있지 않다** [모름] | [문서: 달력 쪽과 그 응답 꼴, 에이전트 경유] |
+| 넘기는 꼴 | §360.4는 병합된 파일을 **도는 유지 보수 컨테이너**에 표준 입력으로 넣는다. §331.2는 저장소 밖의 파일을 도는 스케줄러 컨테이너에 같은 꼴로 넣었다(다른 파일, 다른 컨테이너다). CLAUDE.md의 한 번 쓰는 스크립트 규칙(따로 지은 이미지, 스케줄러의 계정과 마운트)과 견준 글은 두 절에서 찾지 못했다 | [문서: 두 절을 낱말로 찾음] |
+
+- **§361.4를 고친다.** 그 절은 "읽기 거부 규칙과 가드 훅은 새 폴더를 붙들지 않는다"고 적었다. 훅은 상태 폴더 전체를 훑는 읽기를 막으므로 새 폴더도 그 훑기에는 걸린다. 새 폴더의 파일을 길로 바로 여는 것만 걸리지 않는다. 읽기 거부 규칙 넷은 그대로 보유의 길뿐이다.
+
+### 362.3 글자를 채우며 고른 것
+
+| 자리 | 고름 | 까닭 / 치르는 것 |
+|---|---|---|
+| 스크립트 | `scripts/equity_perp_toss.py` | 가장 가까운 있는 꼴(후보 보고서)을 따라 `scripts/`의 맨 위에 둔다. `scripts/research/`는 열쇠 없이 `claude` 계정에서 도는 것들이라 넣지 않는다(§359.4). **치르는 것: 보유 레인의 스크립트들 옆에 놓이고, 가드 훅은 이 이름을 모른다**(훅은 Thomas의 것) |
+| 등록문 | `docs/history/2026-12-13-equity-perp-toss-research.md` | 줄이 가리키는 파일이라 이름을 지금 고정한다. 시험의 식에 맞는다 [확인: 식에 대 봄]. 날짜는 글자를 정한 날이다. PR이 하루 뒤에 열리면 이름의 날짜는 병합한 날도 쓴 날도 아니게 된다. 시험은 이름의 꼴만 보므로 걸리지 않고, 이름은 그대로 둔다 |
+| 달력 | **넣지 않는다** | 봉 세기는 달력을 쓰지 않는다. 문은 지난 234세션쯤의 정규장 시각이 있어야 하는데, 토스의 달력이 지난 날짜를 주는지 모른다. 쓸지 모르는 요청을 규칙에 미리 열지 않는다. **한쪽으로 기운 고름이다. 치르는 것: 문의 등록문이 토스의 달력을 쓰기로 하면 규칙의 줄을 한 번 더 고친다** |
+| 어느 컨테이너 | 승인된 글자 그대로 "토스의 키가 든 컨테이너" = 도는 유지 보수 컨테이너 | 키가 든 컨테이너를 하나 더 만들지 않고, 이미지를 짓지 않는다. **치르는 것: 도는 이미지에 없는 `runtime/`의 새 코드는 쓸 수 없다.** 봉 세기는 이미 있는 읽기 둘만 쓴다(도는 이미지에 있는지는 [추정], §360.4). 문의 받기는 피드의 새 읽기가 들므로, 그 앞에 배포가 들거나 글자를 다시 보여야 한다. 문의 PR에서 정한다. **이 글자는 읽기(문, 수익 읽기)에도 걸린다**: 읽기는 키가 필요 없지만, 키 없이 따로 지은 이미지에서 돌리려면 글자를 바꿔야 한다. 그 느슨하게 함은 말로 받는다. **CLAUDE.md의 한 번 쓰는 스크립트의 꼴(따로 지은 이미지)에서 벗어난다**는 것도 여기에 적는다 |
+
+### 362.4 줄의 글자 (마지막 초안)
+
+```
+- **Toss information reaches Claude through one more surface: a registered research summary**
+  (Thomas 2026-12-13, `docs/history/2026-12-13-equity-perp-toss-research.md`). The equity-perp gap
+  book's Toss-side runs go through one script, `scripts/equity_perp_toss.py`, each run registered in
+  `docs/history/` before it is run. It runs only in Thomas's terminal, in the container that holds
+  the Toss key. Its count and its pulls call Toss's stock-info and candle requests and no account
+  request; its reads (the door, the return read, the window reads) call nothing. It reads nothing
+  under the holdings state. A pull may keep, of what it received, only the bar at each point's end
+  minute and daily bars, in one folder under the state root that its registration names, outside
+  `holdings/` and outside the candle archive. Those are raw Toss prices: the folder leaves the host
+  only inside the encrypted core backup, Claude never opens it, and Thomas deletes it once the book
+  is closed or its last window is judged.
+  What leaves is the summary the registration fixed, cell by cell and floor by floor, and nothing in
+  it may reveal one symbol's or one time point's Toss fact by construction, two cells subtracted
+  included (the H3 test). A price, a gap value, a rank or a per-symbol line never reaches a chat, a
+  model prompt or a channel, and a symbol's name with one Toss fact about it is a per-symbol line.
+  The script holds this before it prints, and sends per-symbol lines to Thomas's terminal on a path
+  of their own. Claude never runs it and never reads its working files; it reads the summary from
+  the one file Thomas hands over. This repository is public: the summary's numbers are not written
+  into it (a document, a PR body, a commit message), only the state words and the file's hash.
+  Another research reading Toss is a new line. All of this rests on Thomas's reading of Toss's
+  data-use policy, which holds while nothing from this research goes to a channel, a blog or
+  anything sold.
+```
+
+**승인된 초안(§359.3)과 견준 것.**
+
+| 조각 | 달라진 것 |
+|---|---|
+| 날짜, 등록문의 이름, 스크립트의 자리와 이름 | **채움**(362.3) |
+| 부르는 요청 | **바뀜.** 앞: "스크립트가 종목 정보와 봉의 요청을 부른다". 지금: 세기와 받기만 부르고, 읽기(문, 수익 읽기, 창의 읽기)는 아무것도 부르지 않는다(§362.1). 요청의 종류는 그대로 둘이고 달력은 없다 |
+| 받은 봉을 두는 것 | **새 글**(세 문장): 무엇을(점의 끝 분의 봉과 일봉만), 어디에(상태 폴더 아래, 등록문이 이름을 대는 폴더 하나, 보유 폴더와 캔들 아카이브의 밖), 어떻게 지키는가(암호화된 백업으로만 호스트를 떠난다, Claude는 열지 않는다, 책이 닫히거나 마지막 창의 판정 뒤에 Thomas가 지운다). **이 가운데 둘은 §361의 결정을 넘는다**(아래) |
+| 그 밖(누가 돌리는가, 무엇이 나오는가, 잣대, 나오지 않는 것, 누가 지키는가, Claude가 읽는 것, 공개 저장소, 다른 연구는 새 줄, 조건) | 글자 그대로 [확인: 두 글자를 문장으로 잘라 스크립트로 견줌. 달라진 곳은 위의 셋뿐] |
+
+- **새 글에서 §361의 결정을 넘는 것 둘.** 둘 다 규칙 파일에 Thomas의 일을 적는다.
+  - **지우는 때.** §361.5는 지우는 날짜를 열어 두었다. 이 글자는 "책이 닫히거나 마지막 창의 판정이 끝나면 Thomas가 지운다"를 규칙으로 적는다. 날짜는 여전히 등록문의 몫이다.
+  - **"암호화된 백업으로만".** 정해진 것은 그 폴더가 암호화된 백업에 실린다는 것이다. 이 글자는 그 밖의 길로는 호스트를 떠나지 않는다는 데까지 적는다. 백업에서 빼는 것은 이 글자가 막지 않으며, 빼는지는 열려 있다(§361.5).
+- **새 글이 기대는 것.** "Claude는 그 폴더를 열지 않는다"는 줄 자체의 규칙이다. 이 계정이 `/root`를 읽지 못한다는 것에 기대지 않는다. 훅이 그 폴더의 길을 따로 막지도 않는다(362.2).
+- **"암호화된 백업으로만 호스트를 떠난다"는 요구다.** 오늘의 백업과 내보내기가 그렇게 돈다는 것은 머리말로 읽었다(§361.2). 누가 백업의 제외 줄이나 내보내기의 허용 목록을 바꾸면 이 줄에 걸린다.
+- **폴더의 이름은 줄에 박지 않았다.** 문의 받기를 등록할 때 정한다(§361.5). 그 PR에서 스크립트는 상태에 쓰는 것이 되므로 상태 가드의 목록에 오른다(362.2).
+
+### 362.5 "예"가 닫지 않는 것
+
+- 토스를 부르는 허락. 병합. 봉 세기의 등록문의 글(끝 날짜, 심볼의 짝, 주말의 시각, "곧"의 수)과 스크립트. PR에서 보이고, 병합의 말은 그 PR에 대해 따로 받는다.
+- 재발급 없는 읽기를 거는 길(§360.5). PR에서 둘을 보인다.
+- 문의 받기의 조각과 등록문, 폴더의 이름, 펀딩 파일을 컨테이너에 보이는 길(§361.5).
+- 다른 PR(#1479)의 어긋난 줄. 이 PR을 쓸 때 따로 묻는다(§359.4).
+- 가드 훅에 스크립트의 이름이나 새 폴더를 넣는가. Thomas의 것이다.
+- 보유 레인 문단의 "root로 돈다"는 줄. 건드리지 않았다.
+
+### 362.6 물음
+
+- **Q1 CLAUDE.md의 줄을 362.4의 글자로 두는가?** — 기본값: **예.**
+  - "예"가 정하는 것: 362.4의 글자, 줄의 자리(보유 레인 문단의 바로 뒤), 스크립트의 자리와 이름, 등록문의 이름, 달력을 넣지 않는 것. **새로 정해지는 것 둘: 지우는 때의 규칙, 그리고 그 폴더가 암호화된 백업 밖의 길로는 호스트를 떠나지 않는다는 것.** 이 답 뒤에 main으로 가는 PR(규칙의 줄, 봉 세기의 스크립트와 시험, 등록문)을 써서 연다. 여는 것은 보이는 일이고 병합이 아니다.
+  - "예"가 정하지 않는 것: 362.5의 것들.
+  - 다른 답: **달력도 넣기**(글자의 요청에 미국 달력을 더한다. 문이 토스의 달력을 쓰게 되어도 줄을 다시 고치지 않는다. 쓰지 않게 되면 규칙이 쓰지 않는 요청 하나를 열어 둔 채다).
+  - 글자의 다른 조각을 바꾸는 것은 말로 받는다.
+- 뒤에 물을 것(아직 묻지 않음): 봉 세기의 PR의 병합. 다른 PR의 어긋난 줄. 문의 받기의 조각과 등록문.
