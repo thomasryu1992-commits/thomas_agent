@@ -783,7 +783,7 @@ def test_decision_points_set_two_points_before_the_last():
     assert ept.decision_points(points, "WEEKLY", clock="11:00", weekday=2) == [8]     # 03-03 is a Tuesday
 
 
-def _panel(kind: str, sessions_n: int = 90, names_n: int = 24):
+def _panel(kind: str, sessions_n: int = 90, names_n: int = 24, cash_vol: float = 0.02):
     """An invented panel: ``kind`` "standing" (each name's gap fixed), "fresh" (new every session), "daily"
     or "weekly" (each name's gap an AR(1) across sessions at ρ 0.8 or 0.9). Cash closes drift at random."""
     import random
@@ -797,7 +797,7 @@ def _panel(kind: str, sessions_n: int = 90, names_n: int = 24):
     for n in names:
         price = 100.0
         for s in sessions:
-            price *= 1 + rng.gauss(0, 0.02)
+            price *= 1 + rng.gauss(0, cash_vol)
             closes[n][s] = price
     price = 100.0
     for s in sessions:
@@ -913,3 +913,265 @@ def test_the_band_floor_counts_sessions_where_a_book_was_set():
     out = ept.door(**{**panel, "band_floor_sessions": 80})
     assert out["turnover"]["ratio"] == "UNCOUNTABLE" and out["turnover"]["settings"] < 80
     assert "STOP_DOOR_DAYS" in out["stops"] and "size" in out                # the other cells still show
+
+
+# -- the return reading (a draft wired to no run) -------------------------------------------------------------
+
+def _hour_end(day: str, hour: int) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(day).replace(hour=hour, tzinfo=datetime.timezone.utc)
+
+
+def _row(i, held, scale=1.0, hedge=0.0, bridged=False, set_=True):
+    return {"i": i, "book": held if set_ else None, "held": held, "exposure": -hedge, "bridged": bridged,
+            "hedge": hedge, "sigma": None, "scale": scale, "set": set_}
+
+
+def test_held_book_by_hand():
+    """Bought at the next point's close (100), held as a quantity, funding on what it is worth, the second
+    setting trims to half of the 1.0 the first set, which has grown to 1.21. The bar ending at 00:00 is the
+    day before's."""
+    h = [_hour_end("2026-03-02", 21), _hour_end("2026-03-02", 22), _hour_end("2026-03-02", 23), _hour_end("2026-03-03", 0),
+         _hour_end("2026-03-03", 1)]
+    rows = [_row(0, {"A": 1.0}), _row(2, {"A": 1.0}, scale=0.5)]
+    out = ept.held_book(rows, offset=1, point_hours=h[:4], hours=h,
+                        prices={"A": {h[1]: 100.0, h[2]: 110.0, h[3]: 121.0}},
+                        trades_at={"A": dict.fromkeys(h, 1)}, funding={"A": {h[2]: 0.0001}},
+                        funding_sign="long_pays_positive", bridge_name="SP", unit=0.001,
+                        listed={"A": datetime.date(2026, 1, 1)}, session_days={"2026-03-02", "2026-03-03"})
+    day = out["daily"][datetime.date(2026, 3, 2)]
+    assert day["gross"] == pytest.approx(0.21) and day["funding"] == pytest.approx(-0.00011)
+    assert day["cost"] == pytest.approx(0.001 + 0.71 * 0.001)
+    assert out["daily"][datetime.date(2026, 3, 3)] == {"gross": 0.0, "funding": 0.0, "cost": 0.0, "net": 0.0}
+    assert out["counts"] == {"unfilled": 0, "carried_hours": 1, "funding_missing_hours": 2}
+    assert out["first_day"] == datetime.date(2026, 3, 2) and out["bridge_from"] is None
+    assert out["ages_raw"]["young"] == pytest.approx(day["net"])           # listed 60 days before
+    assert out["ages"] == {"young": "FLOOR", "old": "FLOOR"}                # one name, two sessions
+    assert out["turnover"] == pytest.approx((1.0 + 0.71) / 2 / 2)
+
+
+def test_held_book_short_side_unfilled_names_and_funding_side():
+    h = [_hour_end("2026-03-02", k) for k in (14, 15, 16)]
+    base = dict(offset=1, point_hours=h, hours=h, bridge_name="SP", unit=0.0,
+                listed={"S": datetime.date(2020, 1, 1), "T": datetime.date(2020, 1, 1)}, session_days=set())
+    out = ept.held_book([_row(0, {"S": -1.0, "T": 1.0})], prices={"S": {h[1]: 50.0, h[2]: 100.0}, "T": {h[1]: 10.0}},
+                        trades_at={"S": {h[1]: 3}, "T": {h[1]: 0}}, funding={"S": {h[2]: 0.01}},
+                        funding_sign="long_pays_positive", **base)
+    day = out["daily"][datetime.date(2026, 3, 2)]
+    assert day["gross"] == pytest.approx(-1.0)                    # a short that doubles is twice as large
+    assert day["funding"] == pytest.approx(0.02)                  # the long pays: the short of −2 receives 0.01 × 2
+    assert out["counts"]["unfilled"] == 1                         # T's fill bar had no trade: never entered
+    flipped = ept.held_book([_row(0, {"S": -1.0})], prices={"S": {h[1]: 50.0, h[2]: 100.0}},
+                            trades_at={"S": {h[1]: 3}}, funding={"S": {h[2]: 0.01}},
+                            funding_sign="short_pays_positive", **base)
+    assert flipped["daily"][datetime.date(2026, 3, 2)]["funding"] == pytest.approx(-0.02)
+    assert out["ages_raw"] == {"young": 0.0, "old": pytest.approx(day["net"])}
+    with pytest.raises(ValueError, match="LISTING_DATE_MISSING"):
+        ept.held_book([_row(0, {"S": -1.0})], prices={"S": {h[1]: 50.0}}, trades_at={"S": {h[1]: 1}}, funding={},
+                      funding_sign="long_pays_positive", **{**base, "listed": {}})
+    with pytest.raises(ValueError, match="FILL_HOUR_MISSING"):
+        ept.held_book([_row(0, {"S": -1.0})], prices={}, trades_at={}, funding={},
+                      funding_sign="long_pays_positive", **{**base, "hours": [h[0], h[2]]})
+    with pytest.raises(ValueError):
+        ept.held_book([], funding_sign="either", prices={}, trades_at={}, funding={}, **base)
+
+
+def test_held_book_carries_the_bridge_with_the_book():
+    h = [_hour_end("2026-03-18", k) for k in (14, 15, 16)]
+    out = ept.held_book([_row(0, {"A": 1.0}, hedge=-0.4, bridged=True)], offset=1, point_hours=h, hours=h,
+                        prices={"A": {h[1]: 10.0, h[2]: 11.0}, "SP": {h[1]: 100.0, h[2]: 101.0}},
+                        trades_at={"A": {h[1]: 1}, "SP": {h[1]: 1}}, funding={}, funding_sign="long_pays_positive",
+                        bridge_name="SP", unit=0.001, listed={"A": datetime.date(2025, 1, 1)}, session_days=set())
+    day = out["daily"][datetime.date(2026, 3, 18)]
+    assert day["gross"] == pytest.approx(0.1 - 0.004) and day["cost"] == pytest.approx(1.4 * 0.001)
+    assert out["bridge_from"] == datetime.date(2026, 3, 18)
+    assert out["ages_raw"]["old"] == pytest.approx(0.1 - 0.001)                # the bridge in neither
+
+
+def test_full_months_and_the_years_numbers_are_the_records():
+    from scripts.research import basket_search, funding_basis
+    assert ept.full_months(datetime.date(2026, 3, 15), datetime.date(2026, 6, 30)) == ["2026-04", "2026-05", "2026-06"]
+    assert ept.full_months(datetime.date(2026, 3, 1), datetime.date(2026, 6, 29)) == ["2026-03", "2026-04", "2026-05"]
+    assert ept.full_months(datetime.date(2026, 11, 2), datetime.date(2027, 1, 31)) == ["2026-12", "2027-01"]
+    first, end = datetime.date(2026, 2, 10), datetime.date(2026, 9, 30)
+    daily, day = {}, first
+    while day <= end:
+        daily[day] = {"net": ((day.toordinal() * 7919) % 23 - 10.5) / 1000}
+        day += datetime.timedelta(days=1)
+    series = ept.day_series(daily, first, end)
+    months = ept.full_months(first, end)
+    mine = ept.year_numbers(series, months)
+    sharpe, values = basket_search.annual_sharpe(daily, first, end)
+    assert len(values) == mine["months"] == 7 and mine["sharpe"] == sharpe
+    assert mine["percent"] == pytest.approx(basket_search.total_position_annual_pct(round(sum(values) * 100, 2), 7),
+                                            abs=0.011)
+    assert ept.drawdown(series) == pytest.approx(funding_basis.max_drawdown(series))
+
+
+def test_control_p_and_the_four_lines():
+    assert ept.control_p(1.2, [1.5, None, 1.0, 1.2]) == pytest.approx(4 / 5)     # no Sharpe counts as above
+    assert ept.control_p(None, [1.0]) is None
+    good = {"sharpe": 1.0, "percent": 15.0, "drawdown": -0.2999}
+    assert ept.clears(good, 0.049)
+    assert not ept.clears({**good, "drawdown": -0.30}, 0.049)              # equal fails
+    assert not ept.clears(good, 0.05) and not ept.clears({**good, "sharpe": None}, 0.01)
+    assert not ept.clears({**good, "percent": 14.99}, 0.01)
+
+
+def _reading(panel_kind: str = "daily", panel=None, **over):
+    import random
+    panel = panel or _panel(panel_kind)
+    rng = random.Random("hours")
+    door_out = ept.door(**panel)
+    point_hours = [_hour_end(s, int(c[:2]) + 5) for s, c in panel["points"]]
+    first = _hour_end(panel["sessions"][0], 1)
+    span_end = datetime.date.fromisoformat(panel["sessions"][-1])
+    last = _hour_end(panel["sessions"][-1], 0) + datetime.timedelta(days=1)
+    hours = []
+    while first <= last:
+        hours.append(first)
+        first += datetime.timedelta(hours=1)
+    names = list(panel["closes"]) + ["SP"]
+    prices, trades, funding = {}, {}, {}
+    for n in names:
+        price, prices[n], trades[n], funding[n] = 100.0, {}, {}, {}
+        for h in hours:
+            price *= 1 + rng.gauss(0, 0.004)
+            prices[n][h] = price
+            trades[n][h] = rng.choice((0, 2, 5, 9))
+            funding[n][h] = rng.gauss(0.00001, 0.00002)
+    listed = {n: datetime.date(2026, 1, 1) + datetime.timedelta(days=10 * k) for k, n in enumerate(panel["closes"])}
+    args = dict(door_out=door_out, points=panel["points"], point_hours=point_hours, gaps=panel["gaps"],
+                sessions=panel["sessions"], closes=panel["closes"], reference=panel["reference"],
+                bridge=panel["bridge"], hours=hours, prices=prices, trades_at=trades, funding=funding,
+                funding_sign="long_pays_positive", bridge_name="SP", listed=listed, middle_name="out",
+                clock="11:00", weekday=None, sigma_missing="hold", seed="invented", span_end=span_end, controls=4)
+    return {**args, **over}
+
+
+def test_the_reading_reads_only_behind_an_open_door():
+    args = _reading()
+    assert ept.read_returns(**{**args, "door_out": {**args["door_out"], "stops": ["STOP_GAP_LINE"]}}) == {
+        "refused": ["STOP_GAP_LINE"]}
+    assert ept.read_returns(**{**args, "door_out": {"stops": ["STOP_DOOR_DAYS"], "sessions": {}}}) == {
+        "refused": ["STOP_DOOR_DAYS"]}
+    with pytest.raises(ValueError, match="READ_PAST_SPAN_END"):
+        ept.read_returns(**{**args, "span_end": args["span_end"] - datetime.timedelta(days=1)})
+
+
+def test_the_reading_on_an_invented_panel_names_no_one():
+    args = _reading()
+    out = ept.read_returns(**args)
+    assert set(out) == {"judgment", "controls", "delayed", "cost_double", "unsized", "parts_percent",
+                        "monthly_percent", "bridge_before", "bridge_after", "listing_age_percent", "bridge_size",
+                        "turnover_per_fill", "counts", "span"}
+    j = out["judgment"]
+    assert j["months"] == len(out["monthly_percent"]) >= 2 and j["sharpe"] is not None and j["clears"] in (True, False)
+    assert j["p"] in {k / 5 for k in range(1, 6)}                       # (1 + k) ÷ (4 + 1)
+    assert out["controls"]["books"] == 4
+    assert out["cost_double"]["percent"] < j["percent"]                  # more cost, less net
+    assert out["delayed"] != {k: j[k] for k in ("sharpe", "percent", "months", "drawdown")}
+    parts = out["parts_percent"]
+    assert parts["gross"] + parts["funding"] - parts["cost"] == pytest.approx(parts["net"])
+    assert parts["net"] == pytest.approx(sum(out["monthly_percent"].values()))
+    assert out["counts"]["unfilled"] > 0                                  # a quarter of the invented bars are empty
+    text = json.dumps(out)
+    assert not any(name in text for name in args["closes"]) and "SP" not in text
+    assert ept.read_returns(**args) == out
+
+
+def test_the_reading_holds_the_door_s_settings():
+    """The reading sets the same books as the door: its unsized book trades and its sized book is at most as
+    large; both come from one decision loop (``book_settings``)."""
+    args = _reading()
+    out = ept.read_returns(**args)
+    assert out["unsized"]["months"] == out["judgment"]["months"]
+    assert ept.door(**_panel("daily"))["size"]["share_below_one"] == 0.0     # τ never binds on this panel …
+    assert out["unsized"]["percent"] == out["judgment"]["percent"]          # … so the two books are one
+
+
+def test_the_listing_age_parts_add_up_to_the_whole_run_without_a_bridge():
+    """Cell 11 covers every hour handed in, not only the complete months; without a bridge its parts are the
+    whole run's net."""
+    args = _reading()
+    panel_bridge_off = {**args, "bridge": set()}
+    out = ept.read_returns(**panel_bridge_off)
+    window = ept.panel_window(args["sessions"], args["closes"], args["reference"])
+    order = {s: k for k, s in enumerate(args["sessions"])}
+    picks = ept.decision_points(args["points"], "DAILY", clock="11:00", weekday=None)
+    rows = ept.book_settings(picks, lambda i: ept.side_weights(args["gaps"][i], window(order[args["points"][i][0]])[2],
+                                                              window(order[args["points"][i][0]])[3], middle_name="out"),
+                             window, lambda i: order[args["points"][i][0]], set(), sigma_missing="hold")
+    book = ept.held_book(rows, offset=1, point_hours=args["point_hours"], hours=args["hours"], prices=args["prices"],
+                         trades_at=args["trades_at"], funding=args["funding"], funding_sign="long_pays_positive",
+                         bridge_name="SP", unit=ept.UNIT_COST, listed=args["listed"],
+                         session_days=set(args["sessions"]))
+    whole = sum(d["net"] for d in book["daily"].values())
+    assert book["ages_raw"]["young"] + book["ages_raw"]["old"] == pytest.approx(whole)
+    assert out["listing_age_percent"] == book["ages"]
+
+
+def test_held_book_does_not_look_ahead():
+    """Moving every price, funding rate and trade count after an hour leaves every earlier day as it was."""
+    args = _reading()
+    cut = args["hours"][len(args["hours"]) // 2]
+    window = ept.panel_window(args["sessions"], args["closes"], args["reference"])
+    order = {s: k for k, s in enumerate(args["sessions"])}
+    picks = ept.decision_points(args["points"], "DAILY", clock="11:00", weekday=None)
+    at = lambda i: ept.side_weights(args["gaps"][i], *window(order[args["points"][i][0]])[2:], middle_name="out")  # noqa: E731
+    rows = ept.book_settings(picks, at, window, lambda i: order[args["points"][i][0]], args["bridge"], sigma_missing="hold")
+    run = lambda prices, funding, trades: ept.held_book(  # noqa: E731
+        rows, offset=1, point_hours=args["point_hours"], hours=args["hours"], prices=prices, trades_at=trades,
+        funding=funding, funding_sign="long_pays_positive", bridge_name="SP", unit=ept.UNIT_COST,
+        listed=args["listed"], session_days=set(args["sessions"]))
+    before = run(args["prices"], args["funding"], args["trades_at"])
+    late = lambda table, f: {n: {h: (f(v) if h > cut else v) for h, v in row.items()} for n, row in table.items()}  # noqa: E731
+    after = run(late(args["prices"], lambda v: v * 1.5), late(args["funding"], lambda v: -v),
+                late(args["trades_at"], lambda v: 0))
+    early = [d for d in before["daily"] if d < ept.utc_day(cut)]
+    assert early and all(before["daily"][d] == after["daily"][d] for d in early)
+    assert before["daily"] != after["daily"]
+
+
+def test_bridge_months_split_around_the_first_bridged_fill():
+    months = ["2026-02", "2026-03", "2026-04", "2026-05"]
+    assert ept.bridge_months(months, datetime.date(2026, 3, 18)) == (["2026-02"], ["2026-04", "2026-05"])
+    assert ept.bridge_months(months, datetime.date(2026, 4, 1)) == (["2026-02", "2026-03"], ["2026-04", "2026-05"])
+    assert ept.bridge_months(months, None) == (months, [])
+
+
+def test_the_reading_with_a_size_rule_that_bites():
+    """Cash days at 6%: σ_t passes τ, the scale drops below one, and the book without the size rule differs."""
+    panel = _panel("daily", cash_vol=0.06)
+    door_out = ept.door(**panel)
+    assert door_out["stops"] == [] and door_out["size"]["share_below_one"] > 0.5
+    args = _reading(panel=panel)
+    out = ept.read_returns(**args)
+    assert out["unsized"] != {k: out["judgment"][k] for k in ("sharpe", "percent", "months", "drawdown")}
+    assert out["bridge_size"]["with"]["settings"] > 0
+
+
+def test_the_reading_on_a_weekly_door():
+    panel = {**_panel("weekly", sessions_n=150), "band_floor_sessions": 25}
+    door_out = ept.door(**panel)
+    assert door_out["period"] == "WEEKLY" and door_out["stops"] == []
+    out = ept.read_returns(**_reading(panel=panel, weekday=3))
+    assert out["judgment"]["months"] >= 2 and out["controls"]["books"] == 4
+
+
+def test_a_point_that_sets_no_book_trades_nothing():
+    """Under eight usable names nothing new is set: the held quantity rides on, no trade, no cost (§339.1)."""
+    h = [_hour_end("2026-03-02", k) for k in (14, 15, 16, 17)]
+    args = dict(offset=1, point_hours=h, hours=h, prices={"A": {h[1]: 100.0, h[2]: 110.0, h[3]: 121.0}},
+                trades_at={"A": dict.fromkeys(h, 1)}, funding={}, funding_sign="long_pays_positive",
+                bridge_name="SP", unit=0.001, listed={"A": datetime.date(2020, 1, 1)}, session_days=set())
+    out = ept.held_book([_row(0, {"A": 1.0}), _row(2, {"A": 1.0}, scale=0.5, set_=False)], **args)
+    assert out["daily"][datetime.date(2026, 3, 2)]["cost"] == pytest.approx(0.001)    # the first buy only
+    assert out["daily"][datetime.date(2026, 3, 2)]["gross"] == pytest.approx(0.21)
+
+
+def test_the_scale_moves_only_where_a_book_is_set():
+    window = lambda k: ({"a": {}, "b": {}}, {}, {}, {"a": 1.0, "b": 1.0})  # noqa: E731
+    books = {0: {"a": 0.5, "b": -0.5}, 1: None, 2: {"a": 0.5, "b": -0.5}}
+    rows = ept.book_settings([0, 1, 2], books.get, window, lambda i: 0, set(), sigma_missing="one")
+    assert [r["set"] for r in rows] == [True, False, True]
+    assert rows[1]["scale"] == rows[0]["scale"] and rows[1]["sigma"] == rows[0]["sigma"]

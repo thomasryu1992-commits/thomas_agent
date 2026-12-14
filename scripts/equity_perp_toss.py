@@ -5,8 +5,8 @@ CLAUDE.md names this script as the one way Toss information reaches Claude besid
 surfaces: a registered research summary. Every run is registered in ``docs/history/`` before it is
 run. This file carries the first run, the **bar count**
 (``docs/history/2026-12-13-equity-perp-toss-research.md``); the pull, the door and the return read
-are added here by later PRs, each with its own registration. The pull's pieces and the door's arithmetic sit
-below as drafts that no run calls yet.
+are added here by later PRs, each with its own registration. The pull's pieces, the door's arithmetic and the
+return reading sit below as drafts that no run calls yet.
 
 **Who runs it.** Thomas, in the container that holds the Toss key. Claude never runs it and never
 reads anything it writes to the terminal. The merged copy is fed on standard input, so no deploy is
@@ -801,6 +801,54 @@ def decision_points(points: Sequence[tuple[str, str]], period: str, *, clock: st
     return sorted(out)
 
 
+def panel_window(sessions: Sequence[str], closes: Mapping[str, Mapping[str, float]],
+                 reference: Mapping[str, float]) -> Callable[[int], tuple[Any, Any, Any, Any]]:
+    """Session k's 30-session windows, cached: every name's cash returns, the reference's, and each name's
+    volatility and beta. Each window ends before session k (:func:`session_returns`)."""
+    cache: dict[int, tuple[Any, Any, Any, Any]] = {}
+
+    def window(k: int) -> tuple[Any, Any, Any, Any]:
+        if k not in cache:
+            rets = {s: session_returns(c, sessions, k) for s, c in closes.items()}
+            ref = session_returns(reference, sessions, k)
+            cache[k] = (rets, ref, {s: volatility(r) for s, r in rets.items()},
+                        {s: beta(r, ref) for s, r in rets.items()})
+        return cache[k]
+    return window
+
+
+def book_settings(picks: Sequence[int], book_at: Callable[[int], dict[str, float] | None],
+                  window: Callable[[int], tuple[Any, Any, Any, Any]], session_of: Callable[[int], int],
+                  bridge: set[int], *, sigma_missing: str, sized: bool = True) -> list[dict[str, Any]]:
+    """What each decision point sets, in order: the new book (or None when fewer than eight names are usable),
+    the book held since, its leftover beta Σ weight × beta, whether its bridge is on (taken from the point the
+    book was set, §340.1), the bridge −Σ weight × beta, σ_t and the scale (§344.1). ``set`` is whether a book
+    was set there: where none is, what is held stays as it is (§339.1), and the scale and the bridge change
+    only where a book is set (§344.1, §340.1). ``sized`` False holds the scale at one: the book without the
+    size rule, a fact beside the judgment (§355.4)."""
+    rows: list[dict[str, Any]] = []
+    held: dict[str, float] | None = None
+    hedge = exposure = 0.0
+    bridged, size, sigma = False, 1.0, None
+    for i in picks:
+        book = book_at(i)
+        rets, ref, _vols, betas = window(session_of(i))
+        if book is not None:
+            held = book
+            exposure = sum(w * betas[s] for s, w in book.items())  # type: ignore[operator]
+            bridged = i in bridge
+            hedge = -exposure if bridged else 0.0
+        if held is None:
+            rows.append({"i": i, "book": None, "held": None, "scale": None, "set": False})
+            continue
+        if book is not None:
+            sigma = book_sigma(held, hedge, rets, ref) if sized else None
+            size = scale(sigma, size, sigma_missing=sigma_missing) if sized else 1.0
+        rows.append({"i": i, "book": book, "held": held, "exposure": exposure, "bridged": bridged,
+                     "hedge": hedge, "sigma": sigma, "scale": size, "set": book is not None})
+    return rows
+
+
 def door(*, points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float]], sessions: Sequence[str],
          closes: Mapping[str, Mapping[str, float]], reference: Mapping[str, float], bridge: set[int],
          trades: Sequence[Mapping[str, int]], premium: Sequence[Mapping[str, float]],
@@ -819,15 +867,7 @@ def door(*, points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float
     ``stops`` lists every stop that fired, in the order the record numbers them. Only a dict is returned: what
     reaches standard output, and how its counts are masked, is the door PR's."""
     order = {session: k for k, session in enumerate(sessions)}
-    cache: dict[int, tuple[dict[str, dict[str, float]], dict[str, float], dict[str, Any], dict[str, Any]]] = {}
-
-    def window(k: int):
-        if k not in cache:
-            rets = {s: session_returns(c, sessions, k) for s, c in closes.items()}
-            ref = session_returns(reference, sessions, k)
-            cache[k] = (rets, ref, {s: volatility(r) for s, r in rets.items()},
-                        {s: beta(r, ref) for s, r in rets.items()})
-        return cache[k]
+    window = panel_window(sessions, closes, reference)
 
     def book_at(i: int, scores: Mapping[str, float] | None = None) -> dict[str, float] | None:
         _rets, _ref, vols, betas = window(order[points[i][0]])
@@ -866,28 +906,16 @@ def door(*, points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float
 
     if period in ("DAILY", "WEEKLY"):
         picks = decision_points(points, period, clock=clock, weekday=weekday)
-        books, held, hedges, scales, sigma_none, cost = [], None, [], [], 0, 0.0
-        hedge, exposure, bridged, size, last = 0.0, 0.0, False, 1.0, None
-        for i in picks:
-            book = book_at(i)
-            rets, ref, _vols, betas = window(order[points[i][0]])
-            if book is not None:
-                held = book
-                exposure = sum(w * betas[s] for s, w in book.items())  # type: ignore[operator]
-                bridged = i in bridge  # the bridge goes with the book it was set for
-                hedge = -exposure if bridged else 0.0
-            books.append(book)
-            if held is None:
-                scales.append(None)
-                continue
-            sigma = book_sigma(held, hedge, rets, ref)
-            sigma_none += sigma is None
-            size = scale(sigma, size, sigma_missing=sigma_missing)
-            if last is not None:  # a changed scale trades the whole book by the change
-                cost += abs(size - last) * (sum(abs(w) for w in held.values()) + abs(hedge)) * UNIT_COST / 2
-            last = size
-            scales.append(size)
-            hedges.append((bridged, exposure, points[i][0]))
+        rows = book_settings(picks, book_at, window, lambda i: order[points[i][0]], bridge, sigma_missing=sigma_missing)
+        books = [r["book"] for r in rows]
+        scales = [r["scale"] if r["set"] else None for r in rows]   # the scale is set only where a book is
+        live = [r for r in rows if r["set"]]
+        sigma_none = sum(1 for r in live if r["sigma"] is None)
+        cost = 0.0
+        for before, now in zip(live, live[1:]):  # a changed scale trades the whole book by the change
+            cost += abs(now["scale"] - before["scale"]) * (sum(abs(w) for w in now["held"].values())
+                                                           + abs(now["hedge"])) * UNIT_COST / 2
+        hedges = [(r["bridged"], r["exposure"], points[r["i"]][0]) for r in live]
         sized = [(points[i][0], s) for i, s in zip(picks, scales) if s is not None]
         months: dict[str, list[float]] = {}
         for session, s in sized:
@@ -972,6 +1000,310 @@ def door(*, points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float
                 stops.append("STOP_TURNOVER_BAND")
     out["stops"] = stops
     return out
+
+
+# -- the return reading: a draft, wired to no run ------------------------------------------------------
+# Thomas 2026-12-14 "예, 수익 읽기 짜기" (loop record §380, PR #1474). It reads only behind a door that stopped
+# nothing (§350.2, §355.1). The judgment's four lines (§355.1), the day and the months (§353.1), the
+# denominator 2 (§352.1), 9.46 bp and the hourly funding (§354.1), the fill at the next point (§358.1) and the
+# fact cells 5, 7, 8 and 11 (§357.4) are the record's; every choice the record left to the registration is an
+# argument without a default. Pooled numbers only: no name, no per-name row. Not built here: cell 10 (the
+# book priced on Toss's cash closes), which waits on the depth of Toss's bars.
+
+CONTROL_BOOKS = 300
+P_LINE = 0.05
+SHARPE_LINE, PERCENT_LINE, DRAWDOWN_LINE = 1.0, 15.0, -0.30
+LISTING_AGE_DAYS = 90
+FUNDING_SIDES = ("long_pays_positive", "short_pays_positive")
+
+
+def utc_day(hour_end: datetime.datetime) -> datetime.date:
+    """The UTC day an hour bar belongs to: the bar ending at 00:00 is the day before's last (§352.4)."""
+    return (hour_end - datetime.timedelta(seconds=1)).date()
+
+
+def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Sequence[datetime.datetime],
+              hours: Sequence[datetime.datetime], prices: Mapping[str, Mapping[datetime.datetime, float]],
+              trades_at: Mapping[str, Mapping[datetime.datetime, int]],
+              funding: Mapping[str, Mapping[datetime.datetime, float]], funding_sign: str, bridge_name: str,
+              unit: float, listed: Mapping[str, datetime.date], session_days: set[str]) -> dict[str, Any]:
+    """The book's hourly accounts, by UTC day. Each setting's target (scale × weight, and scale × the bridge on
+    ``bridge_name``) is bought at the close of the point ``offset`` points after it (1: the next point, §358.1;
+    2: the one-point-later book, §357.4). A quantity is held to the next fill, so a position's value moves
+    with its own price; the trade at a fill is the difference between the target and what the position has
+    become, at ``unit`` a unit traded (§354.1). Funding is paid each hour on what the position is worth then,
+    at that hour's rate; ``funding_sign`` says which side pays a positive rate. A name enters or leaves only
+    on a bar with a trade (§357.3); otherwise its position stays as it is and the miss is counted. An hour
+    without a price bar carries the last price. Net is also split by listing age over every hour handed in
+    (§357.4 cell 11, §334.3), the bridge in neither part; a name without a listing date stops the reading, and
+    each part counts its names and the sessions (``session_days``) it was held on. A fill whose hour is not
+    among ``hours`` stops the reading rather than vanish."""
+    if funding_sign not in FUNDING_SIDES:
+        raise ValueError(f"funding_sign must be one of {FUNDING_SIDES}")
+    sign = 1.0 if funding_sign == FUNDING_SIDES[0] else -1.0
+    fills: dict[datetime.datetime, dict[str, float]] = {}
+    for row in rows:
+        if not row["set"]:  # no new book: what is held stays as it is (§339.1)
+            continue
+        target = {s: row["scale"] * w for s, w in row["held"].items()}
+        if row["hedge"]:
+            target[bridge_name] = row["scale"] * row["hedge"]
+        fills[point_hours[row["i"] + offset]] = target
+    if missing := set(fills) - set(hours):
+        raise ValueError(f"FILL_HOUR_MISSING: {len(missing)} fill hours are not among the hours handed in")
+    held: dict[str, float] = {}
+    last: dict[str, float] = {}
+    daily: dict[datetime.date, dict[str, float]] = {}
+    ages = {"young": 0.0, "old": 0.0}
+    age_names: dict[str, set[str]] = {"young": set(), "old": set()}
+    age_days: dict[str, set[str]] = {"young": set(), "old": set()}
+    traded: list[float] = []
+    counts = Counter({"unfilled": 0, "carried_hours": 0, "funding_missing_hours": 0})
+
+    def age(s: str, day: datetime.date) -> str | None:
+        if s == bridge_name:
+            return None
+        if s not in listed:
+            raise ValueError("LISTING_DATE_MISSING: a held name has no listing date (§334.3)")
+        bucket = "young" if (day - listed[s]).days < LISTING_AGE_DAYS else "old"
+        age_names[bucket].add(s)
+        if day.isoformat() in session_days:
+            age_days[bucket].add(day.isoformat())
+        return bucket
+
+    for hour in hours:
+        day = utc_day(hour)
+        book = daily.setdefault(day, {"gross": 0.0, "funding": 0.0, "cost": 0.0})
+        for s, value in list(held.items()):
+            price = prices.get(s, {}).get(hour)
+            if price is None:
+                counts["carried_hours"] += 1
+                now = value
+            else:
+                now = value * price / last[s]
+                last[s] = price
+            rate = funding.get(s, {}).get(hour)
+            if rate is None:
+                counts["funding_missing_hours"] += 1
+                pay = 0.0
+            else:
+                pay = -sign * now * rate
+            book["gross"] += now - value
+            book["funding"] += pay
+            held[s] = now
+            if (bucket := age(s, day)) is not None:
+                ages[bucket] += now - value + pay
+        target = fills.get(hour)
+        if target is None:
+            continue
+        moved = 0.0
+        for s in sorted(set(held) | set(target)):
+            want, have = target.get(s, 0.0), held.get(s, 0.0)
+            if want == have:
+                continue
+            price = prices.get(s, {}).get(hour)
+            if price is None or trades_at.get(s, {}).get(hour, 0) < 1:
+                counts["unfilled"] += 1
+                continue
+            paid = abs(want - have) * unit
+            moved += abs(want - have)
+            book["cost"] += paid
+            if (bucket := age(s, day)) is not None:
+                ages[bucket] -= paid
+            if want:
+                held[s], last[s] = want, price
+            else:
+                held.pop(s)
+                last.pop(s)
+        traded.append(moved / 2)
+    for book in daily.values():
+        book["net"] = book["gross"] + book["funding"] - book["cost"]
+    first = min((utc_day(h) for h in fills), default=None)
+    return {"daily": daily, "first_day": first, "ages": {k: floored(v / 2 * 100, len(age_names[k]), len(age_days[k]))
+                                                          for k, v in ages.items()},
+            "ages_raw": ages, "turnover": statistics.fmean(traded) if traded else None, "counts": dict(counts),
+            "bridge_from": min((utc_day(point_hours[r["i"] + offset]) for r in rows
+                                if r["set"] and r["bridged"]), default=None)}
+
+
+def day_series(daily: Mapping[datetime.date, Mapping[str, float]], first: datetime.date, end: datetime.date,
+               key: str = "net") -> dict[datetime.date, float]:
+    """Every UTC day from the book's first day to ``end``, as that day's amount ÷ 2 (§352.1, §352.4); a day the
+    book did not stand is 0."""
+    out, day = {}, first
+    while day <= end:
+        out[day] = daily.get(day, {}).get(key, 0.0) / 2
+        day += datetime.timedelta(days=1)
+    return out
+
+
+def full_months(first: datetime.date, end: datetime.date) -> list[str]:
+    """The complete calendar months from the first one starting on or after ``first`` to the last one ending
+    on or before ``end`` (§353.1)."""
+    months, year, month = [], first.year, first.month
+    if first.day != 1:
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    while True:
+        start = datetime.date(year, month, 1)
+        after = datetime.date(year + 1, 1, 1) if month == 12 else datetime.date(year, month + 1, 1)
+        if after - datetime.timedelta(days=1) > end:
+            return months
+        months.append(start.strftime("%Y-%m"))
+        year, month = after.year, after.month
+
+
+def year_numbers(series: Mapping[datetime.date, float], months: Sequence[str]) -> dict[str, Any]:
+    """The record's arithmetic on complete months (`basket_search.annual_sharpe`, `total_position_annual_pct`):
+    the annual Sharpe of the monthly sums × √12 and the yearly percent on the total of 2."""
+    sums = dict.fromkeys(months, 0.0)
+    for day, value in series.items():
+        if (key := day.strftime("%Y-%m")) in sums:
+            sums[key] += value
+    values = [sums[m] for m in months]
+    sharpe = None
+    if len(values) >= 2 and statistics.stdev(values) != 0:
+        sharpe = round(statistics.fmean(values) / statistics.stdev(values) * math.sqrt(12), 3)
+    percent = round(sum(values) * 100 / (len(values) / 12), 2) if values else None
+    return {"sharpe": sharpe, "percent": percent, "months": len(values), "monthly": values}
+
+
+def drawdown(series: Mapping[datetime.date, float]) -> float:
+    """The record's drawdown (`funding_basis.max_drawdown`): the summed level's deepest fall from its peak,
+    the start's 0 included; not compounded."""
+    peak = level = worst = 0.0
+    for day in sorted(series):
+        level += series[day]
+        peak = max(peak, level)
+        worst = min(worst, level - peak)
+    return worst
+
+
+def judged(daily: Mapping[datetime.date, Mapping[str, float]], first: datetime.date,
+           end: datetime.date) -> dict[str, Any]:
+    """Sharpe and percent on the complete months; the drawdown from the book's first day (§352.4)."""
+    series = day_series(daily, first, end)
+    numbers = year_numbers(series, full_months(first, end))
+    return {"sharpe": numbers["sharpe"], "percent": numbers["percent"], "months": numbers["months"],
+            "drawdown": drawdown(series)}
+
+
+def control_p(sharpe: float | None, controls: Sequence[float | None]) -> float | None:
+    """(1 + the controls at or above the book) ÷ (controls + 1) (§354.4). A control without a Sharpe counts as
+    at or above: the side that cannot lower p."""
+    if sharpe is None:
+        return None
+    return (1 + sum(1 for c in controls if c is None or c >= sharpe)) / (len(controls) + 1)
+
+
+def bridge_months(months: Sequence[str], split_at: datetime.date | None) -> tuple[list[str], list[str]]:
+    """Complete months wholly before the first bridged fill, and those starting on or after it; the month it
+    falls in is in neither (§340.1: the two parts are written apart). No bridge: every month is before."""
+    if split_at is None:
+        return list(months), []
+    start = lambda m: datetime.date.fromisoformat(m + "-01")  # noqa: E731
+    before = [m for m in months if full_months(start(m), split_at - datetime.timedelta(days=1))[:1] == [m]]
+    return before, [m for m in months if start(m) >= split_at]
+
+
+def clears(numbers: Mapping[str, Any], p: float | None) -> bool:
+    """The four lines (§355.1): Sharpe at least 1.0, at least 15% a year, a drawdown shallower than −30%
+    (equal fails), p below 0.05."""
+    return (numbers["sharpe"] is not None and numbers["sharpe"] >= SHARPE_LINE
+            and numbers["percent"] is not None and numbers["percent"] >= PERCENT_LINE
+            and numbers["drawdown"] > DRAWDOWN_LINE and p is not None and p < P_LINE)
+
+
+def read_returns(*, door_out: Mapping[str, Any], points: Sequence[tuple[str, str]],
+                 point_hours: Sequence[datetime.datetime], gaps: Sequence[Mapping[str, float]],
+                 sessions: Sequence[str], closes: Mapping[str, Mapping[str, float]],
+                 reference: Mapping[str, float], bridge: set[int], hours: Sequence[datetime.datetime],
+                 prices: Mapping[str, Mapping[datetime.datetime, float]],
+                 trades_at: Mapping[str, Mapping[datetime.datetime, int]],
+                 funding: Mapping[str, Mapping[datetime.datetime, float]], funding_sign: str, bridge_name: str,
+                 listed: Mapping[str, datetime.date], middle_name: str, clock: str, weekday: int | None,
+                 sigma_missing: str, seed: str, span_end: datetime.date,
+                 controls: int = CONTROL_BOOKS) -> dict[str, Any]:
+    """The first judgment and its facts, read once (§353.1), behind a door that stopped nothing. The door's
+    inputs are handed in again with the perp's hourly closes, trade counts and funding, ``point_hours[i]``
+    the UTC hour end of point i, and ``span_end`` the registered last day (the last complete month before the
+    registration reaches main). Data past ``span_end`` is refused, not cut. ``controls`` is 300 in the record;
+    a smaller count is for invented panels."""
+    if door_out.get("stops") or door_out.get("period") not in ("DAILY", "WEEKLY"):
+        return {"refused": list(door_out.get("stops") or [door_out.get("period")])}
+    end = datetime.datetime.combine(span_end + datetime.timedelta(days=1), datetime.time(0),
+                                    tzinfo=datetime.timezone.utc)
+    if any(h > end for h in hours) or any(h > end for h in point_hours):
+        raise ValueError("READ_PAST_SPAN_END: the handed data runs past the registered last day")
+    period = door_out["period"]
+    order = {session: k for k, session in enumerate(sessions)}
+    window = panel_window(sessions, closes, reference)
+    picks = decision_points(points, period, clock=clock, weekday=weekday)
+
+    def book_at(i: int, scores: Mapping[str, float] | None = None) -> dict[str, float] | None:
+        _rets, _ref, vols, betas = window(order[points[i][0]])
+        return side_weights(gaps[i] if scores is None else scores, vols, betas, middle_name=middle_name)
+
+    def settings(at: Callable[[int], dict[str, float] | None], sized: bool = True) -> list[dict[str, Any]]:
+        return book_settings(picks, at, window, lambda i: order[points[i][0]], bridge,
+                             sigma_missing=sigma_missing, sized=sized)
+
+    def run(rows: Sequence[Mapping[str, Any]], offset: int = 1, unit: float = UNIT_COST) -> dict[str, Any]:
+        return held_book(rows, offset=offset, point_hours=point_hours, hours=hours, prices=prices,
+                         trades_at=trades_at, funding=funding, funding_sign=funding_sign,
+                         bridge_name=bridge_name, unit=unit, listed=listed, session_days=set(sessions))
+
+    rows = settings(book_at)
+    book = run(rows)
+    first = book["first_day"]
+    if first is None:
+        return {"refused": ["NO_BOOK"]}
+    numbers = judged(book["daily"], first, span_end)
+
+    rho = door_out["persistence"]["p1" if period == "DAILY" else "p5"]["value"]
+    names = sorted({s for i in picks for s in gaps[i]})
+    step = {i: n for n, i in enumerate(picks)}
+    control_sharpes = []
+    for b in range(controls):
+        streams = control_scores(names, rho, len(picks), seed=seed, book=b)
+        at = (lambda streams: lambda i: book_at(i, {s: streams[step[i]][s] for s in gaps[i]}))(streams)
+        control_sharpes.append(judged(run(settings(at))["daily"], first, span_end)["sharpe"])
+    p = control_p(numbers["sharpe"], control_sharpes)
+    found = [c for c in control_sharpes if c is not None]
+
+    months = full_months(first, span_end)
+    series = {k: day_series(book["daily"], first, span_end, k) for k in ("gross", "funding", "cost", "net")}
+    in_months = lambda s: sum(v for d, v in s.items() if d.strftime("%Y-%m") in months)  # noqa: E731
+    before, after = bridge_months(months, book["bridge_from"])
+    live = [r for r in rows if r["set"]]
+
+    def leftover(part: list[Mapping[str, Any]]) -> dict[str, Any]:
+        values = [r["exposure"] * r["scale"] for r in part]
+        span = len({points[r["i"]][0] for r in part})
+        if not values:
+            return {"mean": None, "mean_abs": None, "max_abs": None, "settings": 0}
+        return {"mean": floored(statistics.fmean(values), CELL_MIN_NAMES, span),
+                "mean_abs": floored(statistics.fmean(abs(v) for v in values), CELL_MIN_NAMES, span),
+                "max_abs": floored(max(abs(v) for v in values), CELL_MIN_NAMES, span), "settings": len(part)}
+    return {
+        "judgment": {**numbers, "p": p, "clears": clears(numbers, p)},
+        "controls": {"books": controls, "with_sharpe": len(found),
+                     "mean": statistics.fmean(found) if found else None,
+                     "p95": statistics.quantiles(found, n=20, method="inclusive")[18] if len(found) >= 2 else None,
+                     "max": max(found, default=None)},
+        "delayed": judged(run(rows, offset=2)["daily"], first, span_end),
+        "cost_double": judged(run(rows, unit=2 * UNIT_COST)["daily"], first, span_end),
+        "unsized": judged(run(settings(book_at, sized=False))["daily"], first, span_end),
+        "parts_percent": {k: in_months(series[k]) * 100 for k in ("gross", "funding", "cost", "net")},
+        "monthly_percent": dict(zip(months, (v * 100 for v in year_numbers(series["net"], months)["monthly"]))),
+        "bridge_before": year_numbers(series["net"], before) | {"monthly": None},
+        "bridge_after": year_numbers(series["net"], after) | {"monthly": None},
+        "listing_age_percent": book["ages"],
+        "bridge_size": {"with": leftover([r for r in live if r["bridged"]]),
+                        "without": leftover([r for r in live if not r["bridged"]])},
+        "turnover_per_fill": book["turnover"],
+        "counts": book["counts"],
+        "span": {"first_day": first.isoformat(), "end": span_end.isoformat(), "months": len(months)},
+    }
 
 
 # -- the entry ----------------------------------------------------------------------------------------
