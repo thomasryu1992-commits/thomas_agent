@@ -10,6 +10,11 @@
   source and fetch scope is Thomas's word, and a new network read goes through the env-only gate). No `stocks/`
   package (2026-10-11 Q2). No order adapter. The Toss order path and G6-buy are untouched, and stock research reads
   neither the holdings lane nor Toss raw market data. The crypto targets are not carried over; stock step 1 sets its own.
+- Addendum (Thomas 2026-12-11, 2026-12-13): for equity-perp research, Toss information now reaches Claude through one
+  more surface, the registered research summary (the line on main's CLAUDE.md). `scripts/equity_perp_toss.py` runs
+  only in Thomas's terminal and reads Toss stock info and bars there; only the one summary file handed over reaches
+  Claude, never a Toss price. The holdings lane's local files and the rebalance candidate report stay unread, as
+  written above.
 - **Edited:** `MULTI_ASSET_EXPANSION_V0.1.md` (status line, the §5 P3 row, a decision section), `CLAUDE.md` (one
   clause under the 2026-10-20 gate bullet), `docs/proposals/STATUS.md` (regenerated).
 - **Not edited:** `PORTFOLIO_AND_STOCK_TRADING_PLAN_AUDIT_V0.1.md`, a dated record whose Q1 reading (stock research

@@ -768,6 +768,10 @@ Claude는 어떤 베뉴의 키도 다루지 않고, 라이브를 켜지 않는�
   - 주문 쪽: 주문 어댑터를 만들지 않는다. 토스 주문 경로와 G6-buy(`MVP_TOSS_ORDERS`)는 이 결정과 무관하고 바뀌지 않는다.
   - 보유 자산: 주식 연구는 보유 레인의 로컬 파일과 토스 원시 시세(`scripts.rebalance_candidates`)를 읽지 않는다. CLAUDE.md의
     보유 레인 규칙은 그대로다.
+    - 덧붙임 (Thomas 2026-12-11 · 2026-12-13): 주식 퍼프 연구에 한해, 토스의 정보가 Claude에게 닿는 면이 하나 더 생겼다. main의 CLAUDE.md의 줄 "Toss
+      information reaches Claude through one more surface: a registered research summary"가 그 면이다.
+      `scripts/equity_perp_toss.py`가 Thomas의 터미널에서만 돌아 토스의 종목 정보와 봉을 읽고, Claude에게는 넘겨받은 요약 파일 하나만 온다. 토스의 시세 자체는
+      Claude에게 오지 않는다. 보유 레인의 로컬 파일과 리밸런싱 후보 보고서는 위 줄 그대로 읽지 않는다.
   - 크립토: 설계 다시 하기의 순서, 날짜가 있는 줄, 닫힌 항목은 그대로다. 크립토의 목표(연 15% · 연 샤프 1.0 · 최대 낙폭 −30%)를
     주식에 그대로 옮기지 않는다. 주식의 1단계에서 따로 정한다.
   - 시장과 상품(현물 주식 · 주식 퍼프, 어느 나라)은 이 결정이 고르지 않는다. 주식 1단계의 물음이다.
