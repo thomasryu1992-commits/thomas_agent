@@ -10,12 +10,14 @@ can show that no price reaches either stream.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import io
 import json
 import math
 import os
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.parse
 from pathlib import Path
@@ -382,3 +384,222 @@ def test_the_rule_names_this_script_and_its_registration():
     for named in ("scripts/equity_perp_toss.py", "docs/history/2026-12-13-equity-perp-toss-research.md"):
         assert named in line and (REPO_ROOT / named).is_file()
     assert "no account" in line and "Claude never runs it" in line
+
+
+# -- the pull's pieces: a draft wired to no run (the research record's loop doc, PR #1474) -------------------------------------------------
+
+
+UTC = datetime.timezone.utc
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def _utc(text: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(text).astimezone(UTC)
+
+
+def test_no_run_reaches_the_pull_pieces(monkeypatch, gate_open):
+    fake = _Toss()
+    monkeypatch.setattr(toss_account.urllib.request, "urlopen", fake)
+    with pytest.raises(SystemExit) as stop:
+        ept.main(["pull", "--run"], now=lambda: SATURDAY, schedule=_quiet)
+    assert stop.value.code == ept.EXIT_USAGE and (fake.tokens, fake.gets) == (0, [])
+
+
+# New York's 2026 sessions in UTC, as the host's tzdata gave them on 2026-12-14 (the script itself carries
+# fixed offsets, because the container's tzdata is not known).
+@pytest.mark.parametrize("day, opens, closes", [
+    ("2026-03-06", "2026-03-06T14:30:00+00:00", "2026-03-06T21:00:00+00:00"),   # the last Friday on UTC-5
+    ("2026-03-09", "2026-03-09T13:30:00+00:00", "2026-03-09T20:00:00+00:00"),   # the first Monday on UTC-4
+    ("2026-10-30", "2026-10-30T13:30:00+00:00", "2026-10-30T20:00:00+00:00"),
+    ("2026-11-02", "2026-11-02T14:30:00+00:00", "2026-11-02T21:00:00+00:00"),
+    ("2026-11-27", "2026-11-27T14:30:00+00:00", "2026-11-27T18:00:00+00:00"),   # closes at 13:00 New York
+])
+def test_a_regular_session_in_utc(day, opens, closes):
+    assert ept.regular_session(day) == (_utc(opens), _utc(closes))
+
+
+@pytest.mark.parametrize("day", ["2026-07-03", "2026-11-26", "2026-04-03", "2026-12-19", "2026-12-20"])
+def test_a_holiday_or_a_weekend_has_no_session(day):
+    assert ept.regular_session(day) is None and ept.hour_ends(day) == []
+
+
+def test_the_calendar_holds_2026_only():
+    with pytest.raises(ept.Stopped) as stop:
+        ept.regular_session("2027-01-04")
+    assert stop.value.name == "CALENDAR_YEAR_NOT_HELD"
+
+
+@pytest.mark.parametrize("day, first, last, count", [
+    ("2026-03-06", "15:00", "21:00", 7), ("2026-03-09", "14:00", "20:00", 7), ("2026-11-27", "15:00", "18:00", 4)])
+def test_the_hour_ends_inside_a_session(day, first, last, count):
+    points = ept.hour_ends(day)
+    assert len(points) == count and points[0] == _utc(f"{day}T{first}:00+00:00")
+    assert points[-1] == _utc(f"{day}T{last}:00+00:00")
+
+
+def test_a_minute_bar_time_needs_its_offset():
+    assert ept.bar_time({"timestamp": "2026-03-25T09:32:00+09:00"}, "x") == _utc("2026-03-25T00:32:00+00:00")
+    for raw, name in (("2026-03-25T09:32:00", "TIMESTAMP_WITHOUT_OFFSET"), ("soon", "MALFORMED_CANDLE_TIMESTAMP"),
+                      (None, "MALFORMED_CANDLE_TIMESTAMP")):
+        with pytest.raises(ept.Stopped) as stop:
+            ept.bar_time({"timestamp": raw}, "x")
+        assert stop.value.name == name
+
+
+def test_the_minute_query_writes_adjusted_and_has_no_default_for_it():
+    with pytest.raises(TypeError):
+        ept.minute_params("AAPL", "2026-03-06T21:00:00+00:00")                  # type: ignore[call-arg]
+    assert ept.minute_params("AAPL", "b", adjusted=False) == {
+        "symbol": "AAPL", "interval": "1m", "count": "200", "before": "b", "adjusted": "false"}
+    assert ept.minute_params("AAPL", "b", adjusted=True)["adjusted"] == "true"
+
+
+class _Minutes:
+    """A fake candle source for one name: minute bars stamped at their end, written in Korean time, newest
+    first. ``overlap`` makes ``nextBefore`` the oldest bar's own time (Toss's example); otherwise a minute
+    before it. ``gaps`` are minutes with no trade, so no bar."""
+
+    def __init__(self, first: str, last: str, *, overlap: bool, gaps=()):
+        start, end = _utc(first), _utc(last)
+        self.times = []
+        while end >= start:
+            if end not in {_utc(g) for g in gaps}:
+                self.times.append(end)
+            end -= datetime.timedelta(minutes=1)
+        self.overlap, self.asked = overlap, []
+
+    def __call__(self, before: str):
+        self.asked.append(before)
+        upper = datetime.datetime.fromisoformat(before)
+        page = [t for t in self.times if t <= upper][:ept.MINUTE_PAGE]
+        oldest = page[-1] if page else None
+        more = oldest is not None and any(t < oldest for t in self.times)
+        following = (oldest if self.overlap else oldest - datetime.timedelta(minutes=1)) if more else None
+        return {"candles": [{"timestamp": t.astimezone(KST).isoformat(), "closePrice": PRICE} for t in page],
+                "nextBefore": following.astimezone(KST).isoformat() if following else None}
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+def test_one_session_is_paged_back_from_its_close_and_each_minute_kept_once(overlap):
+    opens, closes = ept.regular_session("2026-03-06")
+    # pre-market and after-hours minutes are on offer too; only open < time <= close comes back
+    source = _Minutes("2026-03-06T12:00:00+00:00", "2026-03-06T23:00:00+00:00", overlap=overlap,
+                      gaps=("2026-03-06T16:07:00+00:00", "2026-03-06T20:00:00+00:00"))
+    bars = ept.session_minute_bars(source, opens=opens, closes=closes, what="AAPL")
+    times = [ept.bar_time(b, "x") for b in bars]
+    assert len(times) == 390 - 2 == len(set(times)) and times == sorted(times, reverse=True)
+    assert times[0] == closes and times[-1] == opens + datetime.timedelta(minutes=1)
+    assert source.asked[0] == closes.isoformat() and len(source.asked) == 2   # two pages hold a session
+
+
+def test_the_bar_kept_for_a_point_is_the_minute_that_ends_at_it():
+    opens, closes = ept.regular_session("2026-03-06")
+    source = _Minutes("2026-03-06T14:31:00+00:00", "2026-03-06T21:00:00+00:00", overlap=True,
+                      gaps=("2026-03-06T17:00:00+00:00",))                     # nothing traded in 16:59-17:00
+    bars = ept.session_minute_bars(source, opens=opens, closes=closes, what="AAPL")
+    kept = ept.point_bars(bars, ept.hour_ends("2026-03-06"), "AAPL")
+    assert sorted(kept) == [_utc(f"2026-03-06T{h}:00:00+00:00") for h in (15, 16, 18, 19, 20, 21)]
+    assert all(ept.bar_time(bar, "x") == point for point, bar in kept.items())
+
+
+def _pages(*pages):
+    answers = list(pages)
+    return lambda before: answers.pop(0)
+
+
+def _bar(text: str) -> dict:
+    return {"timestamp": text, "closePrice": PRICE}
+
+
+@pytest.mark.parametrize("pages, name", [
+    (({"candles": [_bar("2026-03-07T05:00:00+09:00"), _bar("2026-03-07T05:59:00+09:00")],
+       "nextBefore": "2026-03-07T04:00:00+09:00"},), "CANDLES_NOT_NEWEST_FIRST"),
+    (({"candles": [_bar("2026-03-07T06:01:00+09:00")], "nextBefore": None},), "CANDLE_AFTER_BEFORE"),
+    (({"candles": [_bar("2026-03-07T06:00:00+09:00")], "nextBefore": "2026-03-07T06:00:00+09:00"},),
+     "NEXT_BEFORE_DID_NOT_MOVE_BACK"),
+    (({"candles": [_bar("2026-03-07T06:00:00+09:00"), _bar("2026-03-07T05:59:00+09:00")],
+       "nextBefore": "2026-03-07T05:59:00+09:00"},
+      {"candles": [_bar("2026-03-07T05:59:00+09:00")], "nextBefore": "2026-03-07T05:59:00+09:00"}),
+     "PAGE_DID_NOT_ADVANCE"),
+    (({"candles": "none"},), "MALFORMED_CANDLE_PAGE"),
+])
+def test_a_page_that_does_not_move_back_in_order_stops_instead_of_asking_again(pages, name):
+    opens, closes = ept.regular_session("2026-03-06")                          # closes 21:00Z = 06:00 Korean time
+    with pytest.raises(ept.Stopped) as stop:
+        ept.session_minute_bars(_pages(*pages), opens=opens, closes=closes, what="AAPL")
+    assert stop.value.name == name
+
+
+def test_an_absent_name_is_none_not_an_empty_session():
+    opens, closes = ept.regular_session("2026-03-06")
+    assert ept.session_minute_bars(lambda before: None, opens=opens, closes=closes, what="AAPL") is None
+
+
+def test_absent_after_the_first_page_stops_instead_of_dropping_what_came():
+    opens, closes = ept.regular_session("2026-03-06")
+    first = {"candles": [_bar("2026-03-07T06:00:00+09:00"), _bar("2026-03-07T05:59:00+09:00")],
+             "nextBefore": "2026-03-07T05:59:00+09:00"}
+    with pytest.raises(ept.Stopped) as stop:
+        ept.session_minute_bars(_pages(first, None), opens=opens, closes=closes, what="AAPL")
+    assert stop.value.name == "ABSENT_AFTER_FIRST_PAGE"
+
+
+def _funding(symbol: str, rows: int = 3) -> bytes:
+    return b"".join(json.dumps({"coin": symbol, "fundingRate": PRICE, "premium": PRICE,
+                                "time": 1767225600000 + 3600000 * i}).encode() + b"\n" for i in range(rows))
+
+
+def _bundle(files: dict[str, bytes], *, extra=(), directory=None) -> io.BytesIO:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as out:
+        for name, body in list(files.items()) + list(extra):
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            out.addfile(info, io.BytesIO(body))
+        if directory:
+            info = tarfile.TarInfo(directory)
+            info.type = tarfile.DIRTYPE
+            out.addfile(info)
+    raw.seek(0)
+    return raw
+
+
+FUND = {"xyz:AAPL": _funding("xyz:AAPL"), "xyz:SP500": _funding("xyz:SP500", 5)}
+FUND_HASH = {s: hashlib.sha256(b).hexdigest() for s, b in FUND.items()}
+
+
+def test_the_bundle_is_read_whole_and_checked_against_the_fetch_hashes(tmp_path):
+    from scripts.research import fetch_hyperliquid_funding as fetch
+    for symbol, body in FUND.items():
+        path = fetch.funding_path(tmp_path, symbol)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    record = fetch.count(tmp_path, symbols=sorted(FUND), say=lambda line: None)
+    assert {s: c["sha256"] for s, c in record["symbols"].items()} == FUND_HASH       # the same hash as the fetch's
+    assert record["combined_sha256"] == ept.combined_funding_hash(FUND_HASH)
+    got = ept.read_funding_bundle(_bundle({ept.funding_file(s): b for s, b in FUND.items()}), FUND_HASH,
+                                  combined=record["combined_sha256"])
+    assert got == FUND
+
+
+@pytest.mark.parametrize("files, extra, directory, combined, name", [
+    ({"xyz__AAPL.jsonl": FUND["xyz:AAPL"]}, (), None, None, "BUNDLE_MEMBER_MISSING"),
+    ({"xyz__AAPL.jsonl": FUND["xyz:AAPL"], "xyz__SP500.jsonl": b"altered\n"}, (), None, None, "BUNDLE_HASH_MISMATCH"),
+    ({"xyz__AAPL.jsonl": FUND["xyz:AAPL"], "xyz__SP500.jsonl": FUND["xyz:SP500"]},
+     (("xyz__TSLA.jsonl", b"{}\n"),), None, None, "BUNDLE_UNEXPECTED_MEMBER"),
+    ({"xyz__AAPL.jsonl": FUND["xyz:AAPL"], "xyz__SP500.jsonl": FUND["xyz:SP500"]},
+     (("xyz__AAPL.jsonl", FUND["xyz:AAPL"]),), None, None, "BUNDLE_DUPLICATE_MEMBER"),
+    ({"xyz__AAPL.jsonl": FUND["xyz:AAPL"]}, (), "xyz__SP500.jsonl", None, "BUNDLE_MEMBER_NOT_A_FILE"),
+    ({"xyz__AAPL.jsonl": FUND["xyz:AAPL"], "xyz__SP500.jsonl": FUND["xyz:SP500"]}, (), None, "0" * 64,
+     "BUNDLE_COMBINED_HASH_MISMATCH"),
+])
+def test_a_bundle_that_is_not_exactly_the_expected_files_stops(files, extra, directory, combined, name):
+    with pytest.raises(ept.Stopped) as stop:
+        ept.read_funding_bundle(_bundle(files, extra=extra, directory=directory), FUND_HASH, combined=combined)
+    assert stop.value.name == name
+
+
+def test_bytes_that_are_not_a_bundle_stop():
+    with pytest.raises(ept.Stopped) as stop:
+        ept.read_funding_bundle(io.BytesIO(b"not a tar stream at all" * 40), FUND_HASH)
+    assert stop.value.name == "BUNDLE_UNREADABLE"

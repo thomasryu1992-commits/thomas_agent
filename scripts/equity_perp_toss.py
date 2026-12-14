@@ -5,7 +5,8 @@ CLAUDE.md names this script as the one way Toss information reaches Claude besid
 surfaces: a registered research summary. Every run is registered in ``docs/history/`` before it is
 run. This file carries the first run, the **bar count**
 (``docs/history/2026-12-13-equity-perp-toss-research.md``); the pull, the door and the return read
-are added here by later PRs, each with its own registration.
+are added here by later PRs, each with its own registration. The pull's pieces sit below as a draft that
+no run calls yet.
 
 **Who runs it.** Thomas, in the container that holds the Toss key. Claude never runs it and never
 reads anything it writes to the terminal. The merged copy is fed on standard input, so no deploy is
@@ -43,11 +44,14 @@ streams apart, so never run it with ``-t``.
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
 import math
 import sys
+import tarfile
 import time
 from collections import Counter
-from typing import Any, Callable, Sequence
+from typing import Any, BinaryIO, Callable, Sequence
 
 from runtime.mvp_runtime import scheduler, timeutil
 from runtime.mvp_runtime.errors import SafetyGateBlocked, ToolBlocked, ToolError
@@ -286,6 +290,195 @@ def count(feed: Any, *, clock: Callable[[], float] = time.monotonic,
         terminal.append(f"{symbol:8} {ticker:8} info={about:40} bars={received[ticker]:3} "
                         f"newest={newest.get(ticker, '-'):10} {' '.join(flags)}")
     return summary, terminal
+
+
+# -- the pull's pieces: a draft, wired to no run ------------------------------------------------------------
+#
+# Written before the bar count so the door's PR starts from tested pieces. "loop §N" below is a section of
+# `docs/proposals/STRATEGY_DISCOVERY_LOOP_V0.1.md` on the research record's branch (PR #1474, kept unmerged). No entry calls them:
+# `main` knows only `count`. What the record leaves open stays open here (§371.1, §373.3, §374.1): the
+# pace, a run's length, how a run starts, the end date, which session points the door reads, the
+# `adjusted` value, how a request is sent, the bundle's form and which hash it is checked against. Each is
+# an argument, never a constant, so the door's registration fixes it where it can be seen.
+
+MINUTE_PAGE = 200                   # the candle request's documented maximum
+
+# The 2026 US regular-session calendar, as NYSE's and Nasdaq's public holiday pages listed it on 2026-12-14
+# (loop §372.3: the two agree for 2026; Cboe BZX's page was not read). A draft: the door's registration
+# reads the pages again and fixes the list.
+HOLIDAYS_2026 = frozenset({"2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
+                           "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25"})
+EARLY_CLOSES_2026 = {"2026-11-27": (13, 0), "2026-12-24": (13, 0)}    # New York time
+REGULAR_OPEN, REGULAR_CLOSE = (9, 30), (16, 0)                          # New York time
+# New York's clock as fixed offsets, because no tzdata is assumed in the container: daylight time ran from
+# Sunday 2026-03-08 to Sunday 2026-11-01 (checked against the host's tzdata on 2026-12-14), so a trading day
+# inside that span is UTC-4 and any other UTC-5.
+DAYLIGHT_2026 = ("2026-03-08", "2026-11-01")
+
+# A funding file larger than this is no fetch's file: the largest held on 2026-12-14 was under 1 MB. The
+# value is a draft, chosen here.
+FUNDING_FILE_MAX_BYTES = 8_000_000
+
+
+def _new_york(date: datetime.date) -> datetime.timezone:
+    start, end = (datetime.date.fromisoformat(day) for day in DAYLIGHT_2026)
+    return datetime.timezone(datetime.timedelta(hours=-4 if start <= date < end else -5))
+
+
+def regular_session(day: str) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """A 2026 US trading day's regular session as (open, close) in UTC, or ``None`` on a weekend or a
+    holiday. Any other year stops: the calendar holds 2026 only."""
+    date = datetime.date.fromisoformat(day)
+    if date.year != 2026:
+        raise Stopped("CALENDAR_YEAR_NOT_HELD", day)
+    if date.weekday() >= 5 or day in HOLIDAYS_2026:
+        return None
+    zone = _new_york(date)
+
+    def at(hour_minute: tuple[int, int]) -> datetime.datetime:
+        return datetime.datetime(date.year, date.month, date.day, *hour_minute, tzinfo=zone).astimezone(
+            datetime.timezone.utc)
+
+    return at(REGULAR_OPEN), at(EARLY_CLOSES_2026.get(day, REGULAR_CLOSE))
+
+
+def hour_ends(day: str) -> list[datetime.datetime]:
+    """Every whole UTC hour T with open < T <= close in the day's regular session: the end times of the
+    perp's hourly bars that end inside it. Which of them the door reads is the registration's (§330.1)."""
+    session = regular_session(day)
+    if session is None:
+        return []
+    opens, closes = session
+    point = opens.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
+    out = []
+    while point <= closes:
+        out.append(point)
+        point += datetime.timedelta(hours=1)
+    return out
+
+
+def bar_time(candle: Any, what: str) -> datetime.datetime:
+    """A minute bar's time in UTC. Toss stamps a minute bar at its END: it holds the trades of
+    [time - 1 minute, time) (loop §372.1). A time without an offset stops: which clock a US bar is written
+    in is not documented."""
+    raw = candle.get("timestamp") if isinstance(candle, dict) else None
+    try:
+        at = datetime.datetime.fromisoformat(str(raw))
+    except ValueError:
+        raise Stopped("MALFORMED_CANDLE_TIMESTAMP", what) from None
+    if at.utcoffset() is None:
+        raise Stopped("TIMESTAMP_WITHOUT_OFFSET", what)
+    return at.astimezone(datetime.timezone.utc)
+
+
+def minute_params(symbol: str, before: str, *, adjusted: bool) -> dict[str, str]:
+    """One minute-bar page's query. ``adjusted`` has no default: Toss's default is the adjusted price, and the
+    value is the registration's (loop §370.1, §372.1)."""
+    return {"symbol": symbol, "interval": "1m", "count": str(MINUTE_PAGE), "before": before,
+            "adjusted": "true" if adjusted else "false"}
+
+
+def session_minute_bars(ask: Callable[[str], Any], *, opens: datetime.datetime, closes: datetime.datetime,
+                        what: str) -> list[dict[str, Any]] | None:
+    """Page one session's minute bars back from its close, ``MINUTE_PAGE`` at a time (loop §371.1).
+
+    ``ask(before)`` sends one candle request with that ``before`` and returns its result, or ``None`` when
+    Toss says the name is absent; how it is sent and at what pace is the caller's. Returns the bars with
+    open < time <= close, newest first, each time once, or ``None`` for an absent name.
+
+    ``before`` is inclusive and Toss's example ``nextBefore`` is the oldest bar's own time, so a page may
+    begin with the bar the last one ended on: a time already seen is dropped. A page out of order, a bar
+    after ``before``, a ``nextBefore`` that does not move back, or a page with nothing new stops the run
+    instead of asking again. "Absent" is read on the first page only: a later ``None`` stops.
+
+    The close's own bar holds the last regular minute, [close - 1 minute, close). By the documented
+    interval a print stamped exactly at the close falls in the next bar, which is dropped here (my reading
+    of the model's text; what Toss returns is not known until it is called)."""
+    seen: dict[datetime.datetime, dict[str, Any]] = {}
+    before = closes
+    while True:
+        page = ask(before.isoformat())
+        if page is None:
+            if seen or before != closes:
+                raise Stopped("ABSENT_AFTER_FIRST_PAGE", what)
+            return None
+        candles = page.get("candles") if isinstance(page, dict) else None
+        if not isinstance(candles, list) or not all(isinstance(c, dict) for c in candles):
+            raise Stopped("MALFORMED_CANDLE_PAGE", what)
+        times = [bar_time(c, what) for c in candles]
+        if any(newer <= older for newer, older in zip(times, times[1:])):
+            raise Stopped("CANDLES_NOT_NEWEST_FIRST", what)
+        if times and times[0] > before:
+            raise Stopped("CANDLE_AFTER_BEFORE", what)
+        fresh = [(t, c) for t, c in zip(times, candles) if t not in seen]
+        seen.update(fresh)
+        following = page.get("nextBefore")
+        if not times or times[-1] <= opens or following is None:
+            break
+        if not fresh:
+            raise Stopped("PAGE_DID_NOT_ADVANCE", what)
+        upper = bar_time({"timestamp": following}, what)
+        if not upper < before:
+            raise Stopped("NEXT_BEFORE_DID_NOT_MOVE_BACK", what)
+        before = upper
+    return [seen[t] for t in sorted(seen, reverse=True) if opens < t <= closes]
+
+
+def point_bars(bars: list[dict[str, Any]], points: list[datetime.datetime],
+               what: str) -> dict[datetime.datetime, dict[str, Any]]:
+    """Of a session's bars, the one stamped exactly at each point T: the minute that ends at T, so nothing
+    after T is seen (loop §372.1). A point whose minute had no trade has no bar, and is left out."""
+    wanted = set(points)
+    return {t: bar for t, bar in ((bar_time(bar, what), bar) for bar in bars) if t in wanted}
+
+
+def funding_file(symbol: str) -> str:
+    """The research fetch's file name for a venue symbol: ``xyz:AAPL`` -> ``xyz__AAPL.jsonl``."""
+    return symbol.replace(":", "__") + ".jsonl"
+
+
+def combined_funding_hash(hashes: dict[str, str]) -> str:
+    """The fetch's combined hash: every symbol it asked, sorted, one ``"<symbol> <sha256>"`` line each."""
+    return hashlib.sha256("\n".join(f"{s} {h}" for s, h in sorted(hashes.items())).encode()).hexdigest()
+
+
+def read_funding_bundle(stream: BinaryIO, expected: dict[str, str], *,
+                        combined: str | None = None) -> dict[str, bytes]:
+    """The funding files from a tar stream, each checked before any is used (loop §374.1). A draft form.
+
+    ``expected`` maps a venue symbol to its file's sha256, the hash the fetch's count records (the whole
+    file's bytes). Each expected file must come once, nothing else may come, and each must match. The
+    combined hash is checked only when given: the fetch makes it over every symbol it asked, so it holds
+    only when ``expected`` is all of them. Which of the two the door checks is the registration's. Nothing
+    is written to disk, and no value is read here."""
+    by_name = {funding_file(symbol): symbol for symbol in expected}
+    out: dict[str, bytes] = {}
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as bundle:
+            for member in bundle:
+                name = member.name[2:] if member.name.startswith("./") else member.name
+                symbol = by_name.get(name)
+                if symbol is None:
+                    raise Stopped("BUNDLE_UNEXPECTED_MEMBER", name)
+                if not member.isfile():
+                    raise Stopped("BUNDLE_MEMBER_NOT_A_FILE", name)
+                if symbol in out:
+                    raise Stopped("BUNDLE_DUPLICATE_MEMBER", name)
+                if member.size > FUNDING_FILE_MAX_BYTES:
+                    raise Stopped("BUNDLE_MEMBER_TOO_LARGE", name)
+                handle = bundle.extractfile(member)
+                body = handle.read() if handle is not None else b""
+                if hashlib.sha256(body).hexdigest() != expected[symbol]:
+                    raise Stopped("BUNDLE_HASH_MISMATCH", name)
+                out[symbol] = body
+    except tarfile.TarError:
+        raise Stopped("BUNDLE_UNREADABLE") from None
+    missing = sorted(set(expected) - set(out))
+    if missing:
+        raise Stopped("BUNDLE_MEMBER_MISSING", " ".join(missing))
+    if combined is not None and combined_funding_hash(expected) != combined:
+        raise Stopped("BUNDLE_COMBINED_HASH_MISMATCH")
+    return out
 
 
 # -- the entry ----------------------------------------------------------------------------------------
