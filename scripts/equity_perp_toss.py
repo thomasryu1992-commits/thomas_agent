@@ -5,8 +5,8 @@ CLAUDE.md names this script as the one way Toss information reaches Claude besid
 surfaces: a registered research summary. Every run is registered in ``docs/history/`` before it is
 run. This file carries the first run, the **bar count**
 (``docs/history/2026-12-13-equity-perp-toss-research.md``); the pull, the door and the return read
-are added here by later PRs, each with its own registration. The pull's pieces sit below as a draft that
-no run calls yet.
+are added here by later PRs, each with its own registration. The pull's pieces and the door's arithmetic sit
+below as drafts that no run calls yet.
 
 **Who runs it.** Thomas, in the container that holds the Toss key. Claude never runs it and never
 reads anything it writes to the terminal. The merged copy is fed on standard input, so no deploy is
@@ -46,12 +46,15 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import json
 import math
+import random
+import statistics
 import sys
 import tarfile
 import time
 from collections import Counter
-from typing import Any, BinaryIO, Callable, Sequence
+from typing import Any, BinaryIO, Callable, Mapping, Sequence
 
 from runtime.mvp_runtime import scheduler, timeutil
 from runtime.mvp_runtime.errors import SafetyGateBlocked, ToolBlocked, ToolError
@@ -478,6 +481,496 @@ def read_funding_bundle(stream: BinaryIO, expected: dict[str, str], *,
         raise Stopped("BUNDLE_MEMBER_MISSING", " ".join(missing))
     if combined is not None and combined_funding_hash(expected) != combined:
         raise Stopped("BUNDLE_COMBINED_HASH_MISMATCH")
+    return out
+
+
+# -- the door's arithmetic: a draft, wired to no run --------------------------------------------------------
+#
+# Written before the bar count on Thomas's word (2026-12-14, "예, 문 셈 짜기"), so the door's PR starts from
+# tested arithmetic. Pure functions over data handed in: no file, no Toss, no venue, no clock. "§N" is a section
+# of the research record's loop document (PR #1474, kept unmerged). Every number fixed there is a constant below
+# with its section; what the record leaves to the registration is an argument without a default, or is named in
+# the function's docstring as the record's draft. The door reads no perp return: it ranks gaps, compares a gap
+# with a later gap, and sizes the book from the cash side's daily closes. What leaves it is pooled numbers only.
+
+DOOR_MIN_NAMES = 8                  # names a point needs to be ranked or counted (§337.2, §339.1)
+PERSISTENCE_LAGS = (1, 5, 20)       # sessions between the two points compared (§337.3)
+PERSISTENCE_LINE = 0.5              # step 1: p1 below this stops; steps 2 and 3 compare p20/p1 and p5/p1 with it
+SIDE_CAP = 0.4                      # the most of one side a name may carry (§339.1)
+VOL_WINDOW, VOL_MIN_RETURNS = 30, 20  # sessions of cash daily returns, and the fewest that give a value (§340.4)
+GAP_LINE = 2 * 0.00189              # two round trips at 18.9 bp: 37.8 bp (§350.4, §351.1)
+GAP_SHARE_FLOOR = 0.5               # the share of counted points whose next-point gap spread clears the line
+TAU = 0.00945                       # the size rule's target, a session day on the gross of 2 (§352.1)
+UNIT_COST = 0.000946                # one unit of trade, 9.46 bp (§354.1)
+JUMP_MULTIPLE = 3                   # a cash day beyond this many of its 30-session volatility (§357.4)
+CELL_MIN_NAMES, CELL_MIN_SESSIONS = 8, 15   # a cell shows a value only over this many names and sessions
+DOOR_MIN_SESSIONS = 60              # the door's lines read only when their counted points span this many sessions
+TURNOVER_BAND, TURNOVER_CONTROLS = (0.8, 1.25), 20  # the book's turnover over its controls' mean (§354.4)
+
+
+def rank_corr(pairs: Sequence[tuple[float, float]]) -> float | None:
+    """Spearman's rank correlation with average ranks for ties; ``None`` with no spread on a side. The same
+    arithmetic as the record's ``signal_lab.rank_correlation`` (a test holds them equal)."""
+    def ranks(values: list[float]) -> list[float]:
+        order = sorted(range(len(values)), key=lambda i: values[i])
+        out, i = [0.0] * len(values), 0
+        while i < len(order):
+            j = i
+            while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+                j += 1
+            for k in range(i, j + 1):
+                out[order[k]] = (i + j) / 2 + 1
+            i = j + 1
+        return out
+
+    a, b = ranks([p[0] for p in pairs]), ranks([p[1] for p in pairs])
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    va, vb = sum((x - ma) ** 2 for x in a), sum((y - mb) ** 2 for y in b)
+    if va == 0 or vb == 0:
+        return None
+    return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / math.sqrt(va * vb)
+
+
+def persistence(points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float]],
+                sessions: Sequence[str], lag: int) -> dict[str, Any]:
+    """The gap ranks' persistence at ``lag`` sessions (§337.3): each point against the point at the same New
+    York clock ``lag`` sessions later, over the names present at both, averaged over every pair with at least
+    :data:`DOOR_MIN_NAMES` such names. ``points`` are ``(session, "HH:MM")`` in time order and ``gaps[i]`` holds
+    the names present at point i (§334.2) with their gap. ``sessions`` is every trading session in order."""
+    at = {point: i for i, point in enumerate(points)}
+    order = {session: k for k, session in enumerate(sessions)}
+    values, short, flat, spans = [], 0, 0, set()
+    for i, (session, clock) in enumerate(points):
+        k = order[session] + lag
+        j = at.get((sessions[k], clock)) if k < len(sessions) else None
+        if j is None:
+            continue
+        common = sorted(set(gaps[i]) & set(gaps[j]))
+        if len(common) < DOOR_MIN_NAMES:
+            short += 1
+            continue
+        value = rank_corr([(gaps[i][s], gaps[j][s]) for s in common])
+        if value is None:
+            flat += 1
+            continue
+        values.append(value)
+        spans.add(session)
+    return {"value": sum(values) / len(values) if values else None, "counted": len(values),
+            "short": short, "flat": flat, "sessions": len(spans)}
+
+
+def intraday_persistence(points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float]],
+                         lag: int) -> dict[str, Any]:
+    """The persistence ``lag`` points later in the same session (§337.3: shown on every run beside the three
+    lags, never used to choose the period). Same names floor as :func:`persistence`."""
+    values = []
+    for i, (session, _clock) in enumerate(points):
+        j = i + lag
+        if j >= len(points) or points[j][0] != session:
+            continue
+        common = sorted(set(gaps[i]) & set(gaps[j]))
+        if len(common) >= DOOR_MIN_NAMES:
+            value = rank_corr([(gaps[i][s], gaps[j][s]) for s in common])
+            if value is not None:
+                values.append(value)
+    return {"value": sum(values) / len(values) if values else None, "counted": len(values)}
+
+
+def period_rule(p1: float | None, p5: float | None, p20: float | None) -> str:
+    """The frozen rule (§337.3, §338.1), top to bottom. Step 1 is read on p1 itself, before any division."""
+    if p1 is None or p5 is None or p20 is None:
+        return "STOP_UNCOUNTABLE"
+    if p1 < PERSISTENCE_LINE:
+        return "STOP_P1"
+    if p20 / p1 >= PERSISTENCE_LINE:
+        return "STOP_STANDING"
+    return "WEEKLY" if p5 / p1 >= PERSISTENCE_LINE else "DAILY"
+
+
+def session_returns(closes: Mapping[str, float], sessions: Sequence[str], upto: int) -> dict[str, float]:
+    """Cash daily returns over the :data:`VOL_WINDOW` sessions that ended before ``sessions[upto]`` (the
+    session a point is in has not ended, §343.3). A return needs both closes."""
+    out = {}
+    for k in range(max(1, upto - VOL_WINDOW), upto):
+        before, now = closes.get(sessions[k - 1]), closes.get(sessions[k])
+        if before and now is not None:
+            out[sessions[k]] = now / before - 1
+    return out
+
+
+def volatility(returns: Mapping[str, float]) -> float | None:
+    """The record's form: sample standard deviation, none under :data:`VOL_MIN_RETURNS` returns."""
+    values = list(returns.values())
+    return statistics.stdev(values) if len(values) >= VOL_MIN_RETURNS else None
+
+
+def beta(own: Mapping[str, float], reference: Mapping[str, float]) -> float | None:
+    """The record's form: population covariance over the reference's population variance, same-session pairs,
+    none under :data:`VOL_MIN_RETURNS` pairs (§340.2, §340.4)."""
+    days = sorted(set(own) & set(reference))
+    if len(days) < VOL_MIN_RETURNS:
+        return None
+    x, y = [own[d] for d in days], [reference[d] for d in days]
+    var = statistics.pvariance(y)
+    return None if var == 0 else statistics.covariance(x, y) * (len(y) - 1) / len(y) / var
+
+
+def capped(scores: Mapping[str, float], cap: float) -> dict[str, float]:
+    """Shares in proportion to ``scores``, none above ``cap``, the excess spread over the rest; equal shares when
+    the side is too small for the cap to be met. The record's ``strategy_ladder._capped`` with the cap as an
+    argument (a test holds them equal at the record's 0.10)."""
+    if not scores:
+        return {}
+    if len(scores) * cap < 1:
+        return dict.fromkeys(scores, 1 / len(scores))
+    fixed: dict[str, float] = {}
+    free = dict(scores)
+    while True:
+        room = 1 - cap * len(fixed)
+        total = sum(free.values())
+        over = [s for s, v in free.items() if v / total * room > cap + 1e-12]
+        if not over:
+            return {**dict.fromkeys(fixed, cap), **{s: v / total * room for s, v in free.items()}}
+        for s in over:
+            fixed[s] = free.pop(s)
+
+
+def side_weights(scores: Mapping[str, float], vols: Mapping[str, float | None],
+                 betas: Mapping[str, float | None], *, middle_name: str) -> dict[str, float] | None:
+    """The book at one point (§339.1): split at the middle rank, sell the high side and buy the low side, each
+    side's shares the inverse of volatility capped at :data:`SIDE_CAP`, summing to one. A name without a
+    volatility or a beta is not held (§340.4). ``None`` under :data:`DOOR_MIN_NAMES` usable names: the book is
+    not set again there and holds what it held (§339.1).
+
+    Ties rank by symbol, as the record's books do. ``middle_name`` is the registration's: with an odd count
+    the middle name is ``"out"`` (the record's books), or joins the ``"long"`` or the ``"short"`` side."""
+    if middle_name not in ("out", "long", "short"):
+        raise ValueError(f"middle_name: {middle_name!r}")
+    usable = {s: v for s, v in scores.items() if vols.get(s) and betas.get(s) is not None}
+    if len(usable) < DOOR_MIN_NAMES:
+        return None
+    order = sorted(usable, key=lambda s: (usable[s], s))
+    middle = (len(order) + 1) / 2
+    longs, shorts = [], []
+    for position, s in enumerate(order, start=1):
+        if position < middle or (position == middle and middle_name == "long"):
+            longs.append(s)
+        elif position > middle or middle_name == "short":
+            shorts.append(s)
+    long_w = capped({s: 1 / vols[s] for s in longs}, SIDE_CAP)  # type: ignore[operator]
+    short_w = capped({s: 1 / vols[s] for s in shorts}, SIDE_CAP)  # type: ignore[operator]
+    return {**long_w, **{s: -w for s, w in short_w.items()}}
+
+
+def gap_spread(weights: Mapping[str, float], gaps: Mapping[str, float]) -> float | None:
+    """The sold side's weighted mean gap minus the bought side's, over the names present in ``gaps``. A held
+    name absent there is left out and its side scaled back to one (the record's draft, §350.4); a side left
+    empty gives ``None``."""
+    sides = []
+    for sign in (-1, 1):
+        held = {s: abs(w) for s, w in weights.items() if (w > 0) == (sign > 0) and s in gaps}
+        total = sum(held.values())
+        if not held or total == 0:
+            return None
+        sides.append(sum(w * gaps[s] for s, w in held.items()) / total)
+    return sides[0] - sides[1]
+
+
+def gap_line(points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float]],
+             book_at: Callable[[int], dict[str, float] | None]) -> dict[str, Any]:
+    """The door's gap line (§350.4, §351.1): at each point where the book can be set (``book_at(i)`` is not
+    ``None``) and the same session has a next point, the gap spread of that book measured with the next point's
+    gaps. The share of such points above :data:`GAP_LINE`, the same share on the point's own gaps (a fact),
+    the count, and the share by month. A session's last point is not counted."""
+    hits_next, hits_now, months, spans = [], [], {}, set()
+    for i, (session, _clock) in enumerate(points):
+        if i + 1 >= len(points) or points[i + 1][0] != session:
+            continue
+        book = book_at(i)
+        if book is None:
+            continue
+        later = gap_spread(book, gaps[i + 1])
+        if later is None:
+            continue
+        hits_next.append(later > GAP_LINE)
+        now = gap_spread(book, gaps[i])
+        if now is not None:
+            hits_now.append(now > GAP_LINE)
+        months.setdefault(session[:7], []).append((session, later > GAP_LINE))
+        spans.add(session)
+
+    def share(flags: list[bool]) -> float | None:
+        return sum(flags) / len(flags) if flags else None
+
+    by_month = {m: (share([f for _, f in rows]) if len({s for s, _ in rows}) >= CELL_MIN_SESSIONS else "FLOOR")
+                for m, rows in sorted(months.items())}
+    value = share(hits_next)
+    return {"share": value, "share_on_own_point": share(hits_now), "counted": len(hits_next),
+            "sessions": len(spans), "by_month": by_month,
+            "stop": value is None or value < GAP_SHARE_FLOOR}
+
+
+def book_sigma(weights: Mapping[str, float], hedge: float, returns: Mapping[str, Mapping[str, float]],
+               reference: Mapping[str, float]) -> float | None:
+    """σ_t (§343.3, §344.1): the daily standard deviation, on the gross of 2, of the book just set held over the
+    window's sessions, names on their cash returns and the hedge (``hedge`` units of the reference ETF) on the
+    reference's. A session counts only when every held name has a return there, and the reference too when the
+    hedge is held (the record's draft); none under :data:`VOL_MIN_RETURNS` sessions."""
+    days = set(reference) if hedge else None
+    for s in weights:
+        days = set(returns.get(s, {})) if days is None else days & set(returns.get(s, {}))
+    pnl = [(sum(w * returns[s][d] for s, w in weights.items()) + hedge * reference.get(d, 0.0)) / 2
+           for d in sorted(days or ())]
+    return statistics.stdev(pnl) if len(pnl) >= VOL_MIN_RETURNS else None
+
+
+def scale(sigma: float | None, previous: float, *, sigma_missing: str) -> float:
+    """min(1, τ ÷ σ_t), never above 1 (§344.1). Without σ_t the registration's ``sigma_missing``: ``"hold"`` the
+    previous scale (the record's draft) or ``"one"``."""
+    if sigma is None:
+        if sigma_missing not in ("hold", "one"):
+            raise ValueError(f"sigma_missing: {sigma_missing!r}")
+        return previous if sigma_missing == "hold" else 1.0
+    return min(1.0, TAU / sigma) if sigma > 0 else 1.0
+
+
+def control_scores(names: Sequence[str], rho: float, steps: int, *, seed: str, book: int) -> list[dict[str, float]]:
+    """A control book's random scores (§354.4): each name its own stream, carried from one setting to the next
+    as z' = ρz + √(1 − ρ²)ε. ``seed`` is the registration's text; a name and a book make one stream."""
+    out: list[dict[str, float]] = [{} for _ in range(steps)]
+    for name in names:
+        rng = random.Random(hashlib.sha256(f"{seed}|{book}|{name}".encode()).digest())
+        z = rng.gauss(0.0, 1.0)
+        for k in range(steps):
+            if k:
+                z = rho * z + math.sqrt(max(0.0, 1 - rho * rho)) * rng.gauss(0.0, 1.0)
+            out[k][name] = z
+    return out
+
+
+def turnover(books: Sequence[Mapping[str, float] | None]) -> float | None:
+    """The mean, over settings after the first, of how much of the target weights changed (§354.4). A setting
+    that holds (``None``) changes nothing."""
+    changes, last = [], None
+    for book in books:
+        current = last if book is None else book
+        if last is not None and current is not None:
+            names = set(last) | set(current)
+            changes.append(sum(abs(current.get(s, 0.0) - last.get(s, 0.0)) for s in names))
+        last = current
+    return sum(changes) / len(changes) if changes else None
+
+
+def premium_rows(body: bytes) -> dict[int, float]:
+    """``time`` -> ``premium`` from one funding file. The door reads these two fields and no other (§357.4):
+    ``fundingRate`` is never parsed into a number here."""
+    out = {}
+    for line in body.decode("utf-8").splitlines():
+        if line.strip():
+            row = json.loads(line)
+            out[int(row["time"])] = float(row["premium"])
+    return out
+
+
+def quartiles(values: Sequence[float]) -> list[float] | None:
+    """The 25th, 50th and 75th percentiles (inclusive method)."""
+    return statistics.quantiles(values, n=4, method="inclusive") if len(values) >= 2 else None
+
+
+def floored(value: Any, names: int, sessions: int) -> Any:
+    """A cell's value only over :data:`CELL_MIN_NAMES` names and :data:`CELL_MIN_SESSIONS` sessions (§357.4)."""
+    return value if names >= CELL_MIN_NAMES and sessions >= CELL_MIN_SESSIONS else "FLOOR"
+
+
+def decision_points(points: Sequence[tuple[str, str]], period: str, *, clock: str,
+                    weekday: int | None) -> list[int]:
+    """The points where the book is set: the point at ``clock`` (New York) every session (``"DAILY"``) or on
+    sessions falling on ISO ``weekday`` (``"WEEKLY"``). Both are the registration's; a week whose day is a
+    holiday is not set (held). A session whose ``clock`` is one of its last two points is not set either:
+    the book sets at least two points before the last (§357.4)."""
+    by_session: dict[str, list[int]] = {}
+    for i, (session, _clock) in enumerate(points):
+        by_session.setdefault(session, []).append(i)
+    out = []
+    for session, idx in by_session.items():
+        if period == "WEEKLY" and datetime.date.fromisoformat(session).isoweekday() != weekday:
+            continue
+        mine = [i for i in idx if points[i][1] == clock]
+        if mine and idx.index(mine[0]) <= len(idx) - 3:
+            out.append(mine[0])
+    return sorted(out)
+
+
+def door(*, points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float]], sessions: Sequence[str],
+         closes: Mapping[str, Mapping[str, float]], reference: Mapping[str, float], bridge: set[int],
+         trades: Sequence[Mapping[str, int]], premium: Sequence[Mapping[str, float]],
+         groups: Mapping[str, Mapping[str, float]], cash_names: set[str], middle_name: str, clock: str,
+         weekday: int | None, sigma_missing: str, seed: str, band_floor_sessions: int) -> dict[str, Any]:
+    """Every door line and fact cell in one pass, pooled (§350.2, §357.4). ``points``/``gaps`` as for
+    :func:`persistence`; ``closes`` are the cash side's adjusted daily closes by name and session and
+    ``reference`` the S&P 500 ETF's (§340.4); ``bridge`` the points with an SP500 perp bar (§340.1);
+    ``trades[i]`` the perp bar's trade count of every name with a bar at point i, zeros included;
+    ``premium[i]`` the venue's premium paired with point i (the pairing is the registration's); ``groups`` the
+    four same-underlying groups of §341.3 (MU/MUU, SNDK/SNXX, EWY/KORU, SOXL/SOXS), each name with its factor
+    on the underlying: -1 for the inverse fund, and whether a leveraged fund counts by its multiple is the
+    registration's; ``cash_names`` the names Toss returned bars for (§334.2). The rest are the registration's
+    choices; ``band_floor_sessions`` is how many sessions the settings behind the turnover band must span
+    (§357.4 puts the band under the 60-day floor, and a weekly book sets on about fifty sessions a year).
+    ``stops`` lists every stop that fired, in the order the record numbers them. Only a dict is returned: what
+    reaches standard output, and how its counts are masked, is the door PR's."""
+    order = {session: k for k, session in enumerate(sessions)}
+    cache: dict[int, tuple[dict[str, dict[str, float]], dict[str, float], dict[str, Any], dict[str, Any]]] = {}
+
+    def window(k: int):
+        if k not in cache:
+            rets = {s: session_returns(c, sessions, k) for s, c in closes.items()}
+            ref = session_returns(reference, sessions, k)
+            cache[k] = (rets, ref, {s: volatility(r) for s, r in rets.items()},
+                        {s: beta(r, ref) for s, r in rets.items()})
+        return cache[k]
+
+    def book_at(i: int, scores: Mapping[str, float] | None = None) -> dict[str, float] | None:
+        _rets, _ref, vols, betas = window(order[points[i][0]])
+        return side_weights(gaps[i] if scores is None else scores, vols, betas, middle_name=middle_name)
+
+    out: dict[str, Any] = {}
+    stops: list[str] = []
+    lags = {f"p{lag}": persistence(points, gaps, sessions, lag) for lag in PERSISTENCE_LAGS}
+    out["persistence"] = lags
+    period = period_rule(*(lags[f"p{lag}"]["value"] for lag in PERSISTENCE_LAGS))
+    out["period"] = period
+    out["no_toss_bars"] = mask(len(set(SYMBOLS) - set(cash_names)))
+    out["intraday"] = {f"{lag}h": intraday_persistence(points, gaps, lag)["value"] for lag in range(1, 7)}
+    gap = gap_line(points, gaps, book_at)
+    spans = {**{f"p{lag}": lags[f"p{lag}"]["sessions"] for lag in PERSISTENCE_LAGS}, "gap_line": gap["sessions"]}
+    if min(spans.values()) < DOOR_MIN_SESSIONS:  # the fifth stop: no line is read, so none is shown
+        return {"stops": ["STOP_DOOR_DAYS"], "sessions": spans}
+    if period.startswith("STOP"):
+        stops.append(period)
+    out["gap_line"] = gap
+    if gap["stop"]:
+        stops.append("STOP_GAP_LINE")
+
+    pairs = [rank_corr([(gaps[i][s], premium[i][s]) for s in sorted(set(gaps[i]) & set(premium[i]))])
+             for i in range(len(points)) if len(set(gaps[i]) & set(premium[i])) >= CELL_MIN_NAMES]
+    corr = [p for p in pairs if p is not None]
+    corr_sessions = {points[i][0] for i in range(len(points)) if len(set(gaps[i]) & set(premium[i])) >= CELL_MIN_NAMES}
+    out["premium"] = floored(sum(corr) / len(corr) if corr else None, CELL_MIN_NAMES if corr else 0, len(corr_sessions))
+    signal = [trades[i][s] for i in range(len(points)) for s in gaps[i] if s in trades[i]]
+    bars = [n for row in trades for n in row.values()]
+    cuts = statistics.quantiles(signal, n=20, method="inclusive") if len(signal) >= 2 else None
+    seen = len({s for i in range(len(points)) for s in gaps[i]}), len({p[0] for p in points})
+    out["stale"] = {"trades_p5_25_50_75": floored([cuts[0], cuts[4], cuts[9], cuts[14]] if cuts else None, *seen),
+                    "zero_trade_share": floored(sum(1 for n in bars if n == 0) / len(bars) if bars else None,
+                                                *seen)}
+
+    if period in ("DAILY", "WEEKLY"):
+        picks = decision_points(points, period, clock=clock, weekday=weekday)
+        books, held, hedges, scales, sigma_none, cost = [], None, [], [], 0, 0.0
+        hedge, exposure, bridged, size, last = 0.0, 0.0, False, 1.0, None
+        for i in picks:
+            book = book_at(i)
+            rets, ref, _vols, betas = window(order[points[i][0]])
+            if book is not None:
+                held = book
+                exposure = sum(w * betas[s] for s, w in book.items())  # type: ignore[operator]
+                bridged = i in bridge  # the bridge goes with the book it was set for
+                hedge = -exposure if bridged else 0.0
+            books.append(book)
+            if held is None:
+                scales.append(None)
+                continue
+            sigma = book_sigma(held, hedge, rets, ref)
+            sigma_none += sigma is None
+            size = scale(sigma, size, sigma_missing=sigma_missing)
+            if last is not None:  # a changed scale trades the whole book by the change
+                cost += abs(size - last) * (sum(abs(w) for w in held.values()) + abs(hedge)) * UNIT_COST / 2
+            last = size
+            scales.append(size)
+            hedges.append((bridged, exposure, points[i][0]))
+        sized = [(points[i][0], s) for i, s in zip(picks, scales) if s is not None]
+        months: dict[str, list[float]] = {}
+        for session, s in sized:
+            months.setdefault(session[:7], []).append(s)
+        month_sessions = Counter(session[:7] for session in {session for session, _ in sized})
+        out["size"] = {"by_month_quartiles": {m: floored(quartiles(v), CELL_MIN_NAMES, month_sessions[m])
+                                              for m, v in sorted(months.items())},
+                       "share_below_one": sum(1 for _, s in sized if s < 1) / len(sized) if sized else None,
+                       "sigma_missing": sigma_none, "paper_cost_of_scale_changes": cost}
+        def leftover(rows: list[tuple[bool, float, str]]) -> dict[str, Any]:
+            values = [e for _, e, _ in rows]
+            span = len({session for _, _, session in rows})
+            return {"mean": floored(statistics.fmean(values), CELL_MIN_NAMES, span) if values else None,
+                    "mean_abs": floored(statistics.fmean(abs(e) for e in values), CELL_MIN_NAMES, span)
+                    if values else None,
+                    "max_abs": floored(max(abs(e) for e in values), CELL_MIN_NAMES, span) if values else None,
+                    "settings": len(rows)}
+
+        # The book's leftover beta before the bridge, Σ weight × beta: where the bridge is held it is the
+        # bridge's size (§357.4 cell 5), where it is not it is what stays unhedged (§339.4, §340.1).
+        out["bridge"] = {"with": leftover([r for r in hedges if r[0]]), "without": leftover([r for r in hedges if not r[0]])}
+        nets, side_corr, side_counts = [], [], []
+        for i, book in zip(picks, books):
+            if book is None:
+                continue
+            nets += [abs(sum(f * book.get(s, 0.0) for s, f in names.items())) for names in groups.values()]
+            rets = window(order[points[i][0]])[0]
+            for sign in (-1, 1):
+                side = sorted(s for s, w in book.items() if (w > 0) == (sign > 0))
+                side_counts.append(len(side))
+                for a_, b_ in ((a_, b_) for n, a_ in enumerate(side) for b_ in side[n + 1:]):
+                    days = sorted(set(rets[a_]) & set(rets[b_]))
+                    if len(days) >= VOL_MIN_RETURNS:
+                        try:
+                            side_corr.append(statistics.correlation([rets[a_][d] for d in days],
+                                                                    [rets[b_][d] for d in days]))
+                        except statistics.StatisticsError:
+                            pass
+        span = len({points[i][0] for i, book in zip(picks, books) if book is not None})
+        out["same_bet"] = {"group_net_mean_abs": floored(statistics.fmean(nets), CELL_MIN_NAMES, span) if nets else None,
+                           "side_corr_mean": floored(statistics.fmean(side_corr), CELL_MIN_NAMES, span)
+                           if side_corr else None,
+                           "side_names_quartiles": floored(quartiles(side_counts), CELL_MIN_NAMES, span)}
+        in_force = [(order[points[i][0]], book) for i, book in zip(picks, books) if book is not None]
+        shares, hit_names, hit_days = [], set(), 0
+        for k in range(len(sessions)):
+            held_now = None
+            for when, book in in_force:
+                if when < k:
+                    held_now = book
+            if held_now is None:
+                continue
+            rets, _ref, vols, _betas = window(k)
+            jumps = set()
+            for s in held_now:
+                before, now = closes.get(s, {}).get(sessions[k - 1]), closes.get(s, {}).get(sessions[k])
+                if before and now is not None and vols.get(s) and abs(now / before - 1) > JUMP_MULTIPLE * vols[s]:
+                    jumps.add(s)
+            gross = sum(abs(w) for w in held_now.values())
+            shares.append(sum(abs(held_now[s]) for s in jumps) / gross)
+            hit_names |= jumps
+            hit_days += bool(jumps)
+        out["jumps"] = {"days": hit_days,
+                        "share": floored(statistics.fmean(shares) if shares else None, len(hit_names), hit_days)}
+        rho = lags["p1" if period == "DAILY" else "p5"]["value"]
+        names = sorted({s for i in picks for s in gaps[i]})
+        mine = turnover(books)
+        controls = []
+        for b in range(TURNOVER_CONTROLS):
+            streams = control_scores(names, rho, len(picks), seed=seed, book=b)
+            controls.append(turnover([book_at(i, {s: streams[n][s] for s in gaps[i]}) for n, i in enumerate(picks)]))
+        valid = [c for c in controls if c is not None]
+        base = statistics.fmean(valid) if valid else 0.0
+        ratio = mine / base if mine is not None and base > 0 else None
+        set_on = len({points[i][0] for i, book in zip(picks, books) if book is not None})
+        if set_on < band_floor_sessions:  # sessions where a book was set, not where one was asked for
+            out["turnover"] = {"ratio": "UNCOUNTABLE", "settings": set_on}
+            stops.append("STOP_DOOR_DAYS")
+        else:
+            out["turnover"] = {"ratio": ratio, "settings": set_on}
+            if ratio is None or not TURNOVER_BAND[0] <= ratio <= TURNOVER_BAND[1]:
+                stops.append("STOP_TURNOVER_BAND")
+    out["stops"] = stops
     return out
 
 

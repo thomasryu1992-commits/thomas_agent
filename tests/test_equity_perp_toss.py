@@ -603,3 +603,313 @@ def test_bytes_that_are_not_a_bundle_stop():
     with pytest.raises(ept.Stopped) as stop:
         ept.read_funding_bundle(io.BytesIO(b"not a tar stream at all" * 40), FUND_HASH)
     assert stop.value.name == "BUNDLE_UNREADABLE"
+
+
+# -- the door's arithmetic (a draft wired to no run) ----------------------------------------------------------
+# Expected values are counted by hand on small invented cases; where the record already has the arithmetic
+# (`signal_lab.rank_correlation`, `strategy_ladder._capped`, `basket_search._beta`) the draft is held equal to it.
+
+def test_no_run_reaches_the_door(monkeypatch, gate_open):
+    fake = _Toss()
+    monkeypatch.setattr(toss_account.urllib.request, "urlopen", fake)
+    with pytest.raises(SystemExit) as stop:
+        ept.main(["door", "--run"], now=lambda: SATURDAY, schedule=_quiet)
+    assert stop.value.code == ept.EXIT_USAGE and (fake.tokens, fake.gets) == (0, [])
+
+
+def test_the_door_constants_are_the_records_numbers():
+    assert ept.DOOR_MIN_NAMES == 8 and ept.PERSISTENCE_LAGS == (1, 5, 20) and ept.PERSISTENCE_LINE == 0.5
+    assert ept.SIDE_CAP == 0.4 and (ept.VOL_WINDOW, ept.VOL_MIN_RETURNS) == (30, 20)
+    assert math.isclose(ept.GAP_LINE, 0.00378) and ept.GAP_SHARE_FLOOR == 0.5
+    assert ept.TAU == 0.00945 and ept.UNIT_COST == 0.000946 and ept.JUMP_MULTIPLE == 3
+    assert (ept.CELL_MIN_NAMES, ept.CELL_MIN_SESSIONS, ept.DOOR_MIN_SESSIONS) == (8, 15, 60)
+    assert ept.TURNOVER_BAND == (0.8, 1.25) and ept.TURNOVER_CONTROLS == 20
+
+
+@pytest.mark.parametrize("pairs, expected", [
+    ([(1, 1), (2, 2), (3, 3)], 1.0), ([(1, 3), (2, 2), (3, 1)], -1.0), ([(1, 5), (1, 5), (2, 5)], None)])
+def test_rank_corr_by_hand(pairs, expected):
+    got = ept.rank_corr(pairs)
+    assert got == expected if expected is None else math.isclose(got, expected)
+
+
+def test_rank_corr_is_the_records():
+    from scripts.research import signal_lab
+    for pairs in ([(1, 2), (2, 2), (3, 1), (4, 7), (5, 7)], [(0.3, -1), (0.1, 4), (0.2, 4), (0.2, 0), (0.9, 2)]):
+        assert math.isclose(ept.rank_corr(pairs), signal_lab.rank_correlation(pairs))
+
+
+def test_capped_by_hand_and_as_the_records():
+    got = ept.capped({"a": 6, "b": 2, "c": 1, "d": 1}, 0.4)
+    assert {k: round(v, 12) for k, v in got.items()} == {"a": 0.4, "b": 0.3, "c": 0.15, "d": 0.15}
+    assert ept.capped({"a": 1, "b": 9}, 0.4) == {"a": 0.5, "b": 0.5}   # two names cannot meet 40%: equal
+    from scripts.research import strategy_ladder
+    scores = {f"s{k}": 1 + (k * 7919 % 13) for k in range(14)}
+    assert ept.capped(scores, strategy_ladder.NAME_CAP) == pytest.approx(strategy_ladder._capped(scores))
+
+
+def _nine(vols=None):
+    names = [f"N{k}" for k in range(9)]
+    return ({n: k / 1000 for k, n in enumerate(names)}, vols or dict.fromkeys(names, 0.02), dict.fromkeys(names, 1.0))
+
+
+def test_side_weights_split_at_the_middle_by_inverse_volatility():
+    gaps, vols, betas = _nine()
+    out = ept.side_weights(gaps, vols, betas, middle_name="out")
+    assert out == pytest.approx({**{f"N{k}": 0.25 for k in range(4)}, **{f"N{k}": -0.25 for k in range(5, 9)}})
+    assert ept.side_weights(gaps, vols, betas, middle_name="long")["N4"] == pytest.approx(0.2)
+    assert ept.side_weights(gaps, vols, betas, middle_name="short")["N4"] == pytest.approx(-0.2)
+    vols = {**vols, "N3": 0.04}                      # the bought side's scores 50,50,50,25 of 175
+    out = ept.side_weights(gaps, vols, betas, middle_name="out")
+    assert out["N0"] == pytest.approx(2 / 7) and out["N3"] == pytest.approx(1 / 7)
+    with pytest.raises(ValueError):
+        ept.side_weights(gaps, vols, betas, middle_name="middle")
+
+
+def test_side_weights_holds_under_eight_usable_names():
+    gaps, vols, betas = _nine()
+    betas["N0"] = None                               # no beta: not held (§340.4)
+    vols["N1"] = None
+    assert ept.side_weights(gaps, vols, betas, middle_name="out") is None
+
+
+def test_period_rule_reads_the_records_invented_examples():
+    assert ept.period_rule(0.54, 0.51, 0.48) == "STOP_STANDING"       # §337.3: 0.89 after dividing
+    assert ept.period_rule(0.56, 0.23, 0.008) == "DAILY"              # §337.3: 0.41 and 0.014
+    assert ept.period_rule(0.6, 0.4, 0.1) == "WEEKLY"
+    assert ept.period_rule(0.4, 0.4, 0.4) == "STOP_P1"
+    assert ept.period_rule(-0.2, 0.3, 0.3) == "STOP_P1"               # step 1 before any division
+    assert ept.period_rule(0.0, 0.0, 0.0) == "STOP_P1"
+    assert ept.period_rule(0.7, None, 0.1) == "STOP_UNCOUNTABLE"
+
+
+def test_persistence_pairs_the_same_clock_lag_sessions_later():
+    names = [f"N{k}" for k in range(8)]
+    up = {n: k for k, n in enumerate(names)}
+    down = {n: -k for k, n in enumerate(names)}
+    sessions = ["2026-03-02", "2026-03-03", "2026-03-04"]
+    points = [(s, "10:00") for s in sessions] + [("2026-03-03", "11:00")]
+    gaps = [up, up, down, {n: up[n] for n in names[:7]}]
+    one = ept.persistence(points, gaps, sessions, 1)
+    assert (one["value"], one["counted"], one["short"], one["sessions"]) == (0.0, 2, 0, 2)
+    two = ept.persistence(points, gaps, sessions, 2)
+    assert (two["value"], two["counted"]) == (-1.0, 1)
+    short = ept.persistence([("2026-03-02", "10:00"), ("2026-03-03", "10:00")], [up, gaps[3]], sessions[:2], 1)
+    assert (short["value"], short["short"]) == (None, 1)
+
+
+def test_session_returns_end_before_the_points_session():
+    sessions = [f"2026-03-{d:02d}" for d in (2, 3, 4, 5, 6)]
+    closes = dict(zip(sessions, (100.0, 110.0, 99.0, 50.0, 1.0)))
+    assert ept.session_returns(closes, sessions, 3) == pytest.approx({"2026-03-03": 0.1, "2026-03-04": -0.1})
+    moved = {**closes, "2026-03-05": 7.0}            # the point's own session moves: nothing it reads changes
+    assert ept.session_returns(moved, sessions, 3) == ept.session_returns(closes, sessions, 3)
+    del closes["2026-03-03"]                         # a return needs both closes
+    assert ept.session_returns(closes, sessions, 3) == {}
+
+
+def test_volatility_and_beta_need_twenty_returns():
+    ref = {f"d{k}": (k % 5 - 2) / 100 for k in range(20)}
+    assert ept.volatility(dict(list(ref.items())[:19])) is None
+    assert ept.volatility(ref) == pytest.approx(statistics_stdev(list(ref.values())))
+    assert ept.beta({d: 2 * r for d, r in ref.items()}, ref) == pytest.approx(2.0)
+    assert ept.beta({d: 2 * r for d, r in list(ref.items())[:19]}, ref) is None
+
+
+def statistics_stdev(values):
+    import statistics
+    return statistics.stdev(values)
+
+
+def test_gap_spread_and_gap_line_by_hand():
+    book = {"a": 0.5, "b": 0.5, "c": -0.5, "d": -0.5}
+    assert ept.gap_spread(book, {"a": 0.0, "b": 0.002, "c": 0.01, "d": 0.006}) == pytest.approx(0.007)
+    assert ept.gap_spread(book, {"a": 0.0, "b": 0.002, "d": 0.006}) == pytest.approx(0.005)  # c absent
+    assert ept.gap_spread(book, {"c": 0.01, "d": 0.006}) is None                              # a side empty
+    flat = {"a": 0.0, "b": 0.0, "c": 0.0, "d": 0.0}
+    wide = {"a": 0.0, "b": 0.0, "c": 0.005, "d": 0.005}
+    points = [("2026-03-02", "10:00"), ("2026-03-02", "11:00"), ("2026-03-02", "12:00")]
+    line = ept.gap_line(points, [flat, wide, flat], lambda i: book)
+    # point 0 is measured on point 1 (0.5% > 37.8 bp), point 1 on point 2 (0), point 2 is the session's last
+    assert (line["share"], line["share_on_own_point"], line["counted"]) == (0.5, 0.5, 2)
+    assert line["stop"] is False and line["by_month"] == {"2026-03": "FLOOR"}
+    assert ept.gap_line(points, [flat, flat, wide], lambda i: book)["share"] == 0.5     # point 1 on point 2
+    assert ept.gap_line(points, [flat, flat, flat], lambda i: book)["stop"] is True
+
+
+def test_book_sigma_and_scale():
+    days = [f"d{k}" for k in range(20)]
+    r = {d: (k % 4 - 1.5) / 100 for k, d in enumerate(days)}
+    sigma = ept.book_sigma({"a": 1.0, "b": -1.0}, 0.0, {"a": r, "b": dict.fromkeys(days, 0.0)}, {})
+    assert sigma == pytest.approx(statistics_stdev([v / 2 for v in r.values()]))
+    ref = {d: 0.01 if k % 2 else -0.01 for k, d in enumerate(days)}
+    hedged = ept.book_sigma({"a": 1.0}, 0.5, {"a": r}, ref)
+    assert hedged == pytest.approx(statistics_stdev([(r[d] + 0.5 * ref[d]) / 2 for d in days]))
+    short = ept.book_sigma({"a": 1.0, "b": -1.0}, 0.0, {"a": r, "b": {d: 0.0 for d in days[1:]}}, {})
+    assert short is None                              # 19 shared sessions
+    assert ept.scale(0.0189, 1.0, sigma_missing="hold") == pytest.approx(0.5)
+    assert ept.scale(0.005, 0.3, sigma_missing="hold") == 1.0
+    assert ept.scale(None, 0.3, sigma_missing="hold") == 0.3 and ept.scale(None, 0.3, sigma_missing="one") == 1.0
+    with pytest.raises(ValueError):
+        ept.scale(None, 0.3, sigma_missing="zero")
+
+
+def test_control_scores_and_turnover():
+    same = ept.control_scores(["a", "b"], 0.6, 5, seed="s", book=0)
+    assert same == ept.control_scores(["a", "b"], 0.6, 5, seed="s", book=0)
+    assert same != ept.control_scores(["a", "b"], 0.6, 5, seed="s", book=1)
+    frozen = ept.control_scores(["a"], 1.0, 4, seed="s", book=0)
+    assert len({row["a"] for row in frozen}) == 1     # ρ = 1 never moves
+    a, b = {"x": 0.5, "y": -0.5}, {"x": 0.25, "z": 0.25, "y": -0.5}
+    assert ept.turnover([a, None, b]) == pytest.approx((0 + 0.5) / 2)
+    assert ept.turnover([None, a]) is None
+
+
+def test_the_door_reads_premium_and_time_only():
+    rows = [{"coin": "xyz:A", "fundingRate": "0.0001", "premium": "0.0003", "time": 1},
+            {"coin": "xyz:A", "fundingRate": "0.0002", "premium": "-0.0001", "time": 2}]
+    body = "\n".join(json.dumps(r) for r in rows).encode()
+    broken = "\n".join(json.dumps({**r, "fundingRate": "not a number"}) for r in rows).encode()
+    gone = "\n".join(json.dumps({k: v for k, v in r.items() if k != "fundingRate"}) for r in rows).encode()
+    assert ept.premium_rows(body) == ept.premium_rows(broken) == ept.premium_rows(gone) == {1: 0.0003, 2: -0.0001}
+
+
+def test_decision_points_set_two_points_before_the_last():
+    clocks = ["10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00"]
+    points = [("2026-03-02", c) for c in clocks] + [("2026-03-03", c) for c in clocks[:4]]   # 03-03: short day
+    assert ept.decision_points(points, "DAILY", clock="14:00", weekday=None) == [4]
+    assert ept.decision_points(points, "DAILY", clock="11:00", weekday=None) == [1, 8]
+    assert ept.decision_points(points, "DAILY", clock="15:00", weekday=None) == []
+    assert ept.decision_points(points, "WEEKLY", clock="11:00", weekday=2) == [8]     # 03-03 is a Tuesday
+
+
+def _panel(kind: str, sessions_n: int = 90, names_n: int = 24):
+    """An invented panel: ``kind`` "standing" (each name's gap fixed), "fresh" (new every session), "daily"
+    or "weekly" (each name's gap an AR(1) across sessions at ρ 0.8 or 0.9). Cash closes drift at random."""
+    import random
+    rng = random.Random(kind)
+    names = [f"N{k:02d}" for k in range(names_n)]
+    start = datetime.date(2026, 1, 5)
+    days = [start + datetime.timedelta(days=k) for k in range(sessions_n * 2) if (start + datetime.timedelta(days=k)).weekday() < 5]
+    sessions = [d.isoformat() for d in days[:sessions_n]]
+    closes = {n: {} for n in names}
+    reference = {}
+    for n in names:
+        price = 100.0
+        for s in sessions:
+            price *= 1 + rng.gauss(0, 0.02)
+            closes[n][s] = price
+    price = 100.0
+    for s in sessions:
+        price *= 1 + rng.gauss(0, 0.01)
+        reference[s] = price
+    level = {n: rng.gauss(0, 0.004) for n in names}
+    points, gaps, trades, premium = [], [], [], []
+    for s in sessions:
+        if kind == "fresh":
+            level = {n: rng.gauss(0, 0.004) for n in names}
+        elif kind in ("daily", "weekly"):
+            rho = 0.8 if kind == "daily" else 0.9
+            level = {n: rho * v + math.sqrt(1 - rho * rho) * rng.gauss(0, 0.004) for n, v in level.items()}
+        for c in ("10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00"):
+            points.append((s, c))
+            gaps.append({n: level[n] + rng.gauss(0, 0.0002) for n in names})
+            trades.append({n: rng.randint(0, 40) for n in names})
+            premium.append({n: level[n] / 2 for n in names})
+    return dict(points=points, gaps=gaps, sessions=sessions, closes=closes, reference=reference,
+                bridge=set(range(len(points) // 2, len(points))), trades=trades, premium=premium,
+                groups={"g1": {"N00": 1.0, "N01": 1.0}, "g2": {"N02": 1.0, "N03": -1.0}}, cash_names=set(ept.SYMBOLS),
+                middle_name="out", clock="11:00", weekday=3, sigma_missing="hold", seed="invented",
+                band_floor_sessions=60)
+
+
+def test_an_inverse_fund_adds_when_it_stands_opposite():
+    panel = _panel("daily")
+    flipped = {**panel, "groups": {"g": {"N02": 1.0, "N03": 1.0}}}
+    signed = {**panel, "groups": {"g": {"N02": 1.0, "N03": -1.0}}}
+    a, b = ept.door(**flipped)["same_bet"], ept.door(**signed)["same_bet"]
+    assert a["group_net_mean_abs"] != b["group_net_mean_abs"] and a["side_corr_mean"] == b["side_corr_mean"]
+
+
+def test_the_door_stops_on_too_few_sessions_and_shows_no_line():
+    out = ept.door(**_panel("standing", sessions_n=40))
+    assert out["stops"] == ["STOP_DOOR_DAYS"] and set(out) == {"stops", "sessions"}
+
+
+def test_the_door_on_a_standing_panel():
+    out = ept.door(**_panel("standing"))
+    assert out["period"] == "STOP_STANDING" and out["stops"][0] == "STOP_STANDING"
+    assert "size" not in out and "turnover" not in out          # no period, so no setting to size
+
+
+def test_the_door_on_a_fresh_panel():
+    out = ept.door(**_panel("fresh"))
+    assert out["persistence"]["p1"]["value"] < 0.5 and out["stops"][0] == "STOP_P1"
+
+
+def test_the_door_on_a_daily_panel_fills_every_cell_and_names_no_one():
+    panel = _panel("daily")
+    out = ept.door(**panel)
+    assert out["period"] == "DAILY", out["persistence"]
+    for key in ("gap_line", "premium", "stale", "size", "bridge", "same_bet", "jumps", "turnover", "intraday"):
+        assert key in out
+    assert out["size"]["share_below_one"] is not None and out["turnover"]["ratio"] is not None
+    assert out["bridge"]["with"]["settings"] > 0 and out["bridge"]["without"]["settings"] > 0
+    assert out["no_toss_bars"] == "<=7" and out["stops"] == []
+    text = json.dumps(out)
+    assert not any(name in text for name in panel["closes"])       # pooled numbers only
+    assert ept.door(**panel) == out                                 # one panel, one answer
+
+
+def test_the_door_does_not_look_ahead():
+    """The last session's closes end no window a setting reads (each window ends before its point's session),
+    so moving them moves nothing but the jump cell, which reads the day a held book lived through."""
+    panel = _panel("daily")
+    before = ept.door(**panel)
+    last = panel["sessions"][-1]
+    for n in panel["closes"]:
+        panel["closes"][n][last] *= 3
+    panel["reference"][last] *= 3
+    after = ept.door(**panel)
+    for key in ("persistence", "period", "gap_line", "size", "bridge", "same_bet", "turnover", "premium"):
+        assert before[key] == after[key], key
+    assert before["jumps"] != after["jumps"]
+
+
+def test_the_door_on_a_weekly_panel():
+    """ρ 0.9 a session: p5/p1 near 0.66 and p20/p1 near 0.14 [by hand: 0.9^4, 0.9^19], so the rule says weekly.
+    A weekly book sets on about one session in five, so its band and its monthly size cells meet the
+    session floors only over a long enough span: that is the registration's to weigh (§379)."""
+    panel = _panel("weekly", sessions_n=150)
+    out = ept.door(**{**panel, "band_floor_sessions": 25})
+    assert out["period"] == "WEEKLY", out["persistence"]
+    asked = len(ept.decision_points(panel["points"], "WEEKLY", clock="11:00", weekday=3))
+    assert 0 < out["turnover"]["settings"] < asked                     # the first weeks wait for 20 returns
+    assert isinstance(out["turnover"]["ratio"], float)
+    assert set(out["size"]["by_month_quartiles"].values()) == {"FLOOR"}    # four or five settings a month
+    strict = ept.door(**{**panel, "band_floor_sessions": 60})
+    assert strict["turnover"]["ratio"] == "UNCOUNTABLE" and "STOP_DOOR_DAYS" in strict["stops"]
+
+
+def test_the_no_toss_count_is_masked():
+    panel = _panel("daily")
+    some = set(ept.SYMBOLS[:60])
+    assert ept.door(**{**panel, "cash_names": some})["no_toss_bars"] == "31"
+    assert ept.door(**{**panel, "cash_names": set()})["no_toss_bars"] == f">={len(ept.SYMBOLS) - 7}"
+
+
+def test_intraday_persistence_stays_inside_a_session():
+    names = [f"N{k}" for k in range(8)]
+    up = {n: k for k, n in enumerate(names)}
+    down = {n: -k for k, n in enumerate(names)}
+    points = [("2026-03-02", "10:00"), ("2026-03-02", "11:00"), ("2026-03-03", "10:00")]
+    out = ept.intraday_persistence(points, [up, down, up], 1)
+    assert (out["value"], out["counted"]) == (-1.0, 1)                  # 03-02 11:00 is not paired with 03-03
+
+
+def test_the_band_floor_counts_sessions_where_a_book_was_set():
+    """90 sessions, a daily book: the first 20 settings wait for 20 cash returns, so 70 set a book."""
+    panel = _panel("daily")
+    out = ept.door(**{**panel, "band_floor_sessions": 80})
+    assert out["turnover"]["ratio"] == "UNCOUNTABLE" and out["turnover"]["settings"] < 80
+    assert "STOP_DOOR_DAYS" in out["stops"] and "size" in out                # the other cells still show
