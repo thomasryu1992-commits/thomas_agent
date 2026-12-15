@@ -862,8 +862,9 @@ def door(*, points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float
     four same-underlying groups of §341.3 (MU/MUU, SNDK/SNXX, EWY/KORU, SOXL/SOXS), each name with its factor
     on the underlying: -1 for the inverse fund, and whether a leveraged fund counts by its multiple is the
     registration's; ``cash_names`` the names Toss returned bars for (§334.2). The rest are the registration's
-    choices; ``band_floor_sessions`` is how many sessions the settings behind the turnover band must span
-    (§357.4 puts the band under the 60-day floor, and a weekly book sets on about fifty sessions a year).
+    choices; ``band_floor_sessions`` is the turnover band's floor in sessions (§357.4 puts the band under the
+    60-day floor): sessions where a book was set for a daily book, sessions one was held for a weekly book
+    (Thomas 2026-12-15, §381).
     ``stops`` lists every stop that fired, in the order the record numbers them. Only a dict is returned: what
     reaches standard output, and how its counts are masked, is the door PR's."""
     order = {session: k for k, session in enumerate(sessions)}
@@ -991,11 +992,16 @@ def door(*, points: Sequence[tuple[str, str]], gaps: Sequence[Mapping[str, float
         base = statistics.fmean(valid) if valid else 0.0
         ratio = mine / base if mine is not None and base > 0 else None
         set_on = len({points[i][0] for i, book in zip(picks, books) if book is not None})
-        if set_on < band_floor_sessions:  # sessions where a book was set, not where one was asked for
-            out["turnover"] = {"ratio": "UNCOUNTABLE", "settings": set_on}
+        first = next((r["i"] for r in rows if r["set"]), None)
+        # Thomas 2026-12-15 "예, 든 세션으로" (§381), asked of the weekly book only: its floor counts the sessions
+        # a book was held, from the first session one was set to the window's end (§339.1 keeps what is held).
+        # A daily book's floor still counts the sessions where one was set.
+        held_on = len({points[k][0] for k in range(first, len(points))}) if first is not None else 0
+        if (held_on if period == "WEEKLY" else set_on) < band_floor_sessions:
+            out["turnover"] = {"ratio": "UNCOUNTABLE", "settings": set_on, "held_sessions": held_on}
             stops.append("STOP_DOOR_DAYS")
         else:
-            out["turnover"] = {"ratio": ratio, "settings": set_on}
+            out["turnover"] = {"ratio": ratio, "settings": set_on, "held_sessions": held_on}
             if ratio is None or not TURNOVER_BAND[0] <= ratio <= TURNOVER_BAND[1]:
                 stops.append("STOP_TURNOVER_BAND")
     out["stops"] = stops

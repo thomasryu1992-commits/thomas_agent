@@ -878,17 +878,23 @@ def test_the_door_does_not_look_ahead():
 
 def test_the_door_on_a_weekly_panel():
     """ρ 0.9 a session: p5/p1 near 0.66 and p20/p1 near 0.14 [by hand: 0.9^4, 0.9^19], so the rule says weekly.
-    A weekly book sets on about one session in five, so its band and its monthly size cells meet the
-    session floors only over a long enough span: that is the registration's to weigh (§379)."""
+    A weekly book sets on about one session in five. The band's floor counts the sessions it was held (Thomas
+    2026-12-15, §381), so 60 is met on this span; the monthly size cells still meet their floor of 15 never."""
     panel = _panel("weekly", sessions_n=150)
-    out = ept.door(**{**panel, "band_floor_sessions": 25})
+    out = ept.door(**panel)
     assert out["period"] == "WEEKLY", out["persistence"]
-    asked = len(ept.decision_points(panel["points"], "WEEKLY", clock="11:00", weekday=3))
+    asked_points = ept.decision_points(panel["points"], "WEEKLY", clock="11:00", weekday=3)
+    asked = len(asked_points)
     assert 0 < out["turnover"]["settings"] < asked                     # the first weeks wait for 20 returns
-    assert isinstance(out["turnover"]["ratio"], float)
+    assert out["turnover"]["settings"] < 60 <= out["turnover"]["held_sessions"]
+    assert isinstance(out["turnover"]["ratio"], float) and "STOP_DOOR_DAYS" not in out["stops"]
     assert set(out["size"]["by_month_quartiles"].values()) == {"FLOOR"}    # four or five settings a month
-    strict = ept.door(**{**panel, "band_floor_sessions": 60})
-    assert strict["turnover"]["ratio"] == "UNCOUNTABLE" and "STOP_DOOR_DAYS" in strict["stops"]
+    # 24 names never fall under eight, so once the cash windows are ready every asked week sets: the first
+    # book is the (asked - settings)th asked point, and it is held from its session to the span's end
+    first = panel["points"][asked_points[asked - out["turnover"]["settings"]]][0]
+    assert out["turnover"]["held_sessions"] == len(panel["sessions"]) - panel["sessions"].index(first)
+    short = ept.door(**{**panel, "band_floor_sessions": out["turnover"]["held_sessions"] + 1})
+    assert short["turnover"]["ratio"] == "UNCOUNTABLE" and "STOP_DOOR_DAYS" in short["stops"]
 
 
 def test_the_no_toss_count_is_masked():
@@ -907,12 +913,43 @@ def test_intraday_persistence_stays_inside_a_session():
     assert (out["value"], out["counted"]) == (-1.0, 1)                  # 03-02 11:00 is not paired with 03-03
 
 
+def _thin_at_the_clock(panel, keep):
+    """Five names at the 11:00 point of every session not in ``keep``: no new book is set there."""
+    gaps = [dict(g) if clock != "11:00" or session in keep else dict(list(g.items())[:5])
+            for (session, clock), g in zip(panel["points"], panel["gaps"])]
+    return {**panel, "gaps": gaps}
+
+
 def test_the_band_floor_counts_sessions_where_a_book_was_set():
     """90 sessions, a daily book: the first 20 settings wait for 20 cash returns, so 70 set a book."""
     panel = _panel("daily")
     out = ept.door(**{**panel, "band_floor_sessions": 80})
     assert out["turnover"]["ratio"] == "UNCOUNTABLE" and out["turnover"]["settings"] < 80
     assert "STOP_DOOR_DAYS" in out["stops"] and "size" in out                # the other cells still show
+
+
+def test_a_daily_floor_still_counts_settings_not_held_sessions():
+    """§381 moved the weekly book's unit only: twenty daily sessions that set nothing still count short."""
+    panel = _panel("daily")
+    sessions = panel["sessions"]
+    out = ept.door(**_thin_at_the_clock(panel, set(sessions[:50]) | set(sessions[70:])))
+    assert out["period"] == "DAILY"
+    assert out["turnover"]["settings"] < 60 <= out["turnover"]["held_sessions"]
+    assert out["turnover"]["ratio"] == "UNCOUNTABLE" and "STOP_DOOR_DAYS" in out["stops"]
+
+
+def test_a_weekly_book_set_twice_meets_the_held_floor():
+    """The floor bounds the span held, not the settings: two settings early in the span pass 60, one does not
+    (a single setting has no change for the band to read)."""
+    panel = _panel("weekly", sessions_n=150)
+    asked = [panel["points"][i][0] for i in ept.decision_points(panel["points"], "WEEKLY", clock="11:00", weekday=3)]
+    first = asked[len(asked) - ept.door(**panel)["turnover"]["settings"]]
+    others = set(panel["sessions"]) - set(asked)
+    for n, stops in ((1, ["STOP_TURNOVER_BAND"]), (2, [])):
+        keep = others | set(asked[asked.index(first):asked.index(first) + n])
+        out = ept.door(**_thin_at_the_clock(panel, keep))
+        assert out["turnover"]["settings"] == n and out["turnover"]["held_sessions"] >= 60
+        assert out["stops"] == stops, (n, out["stops"])
 
 
 # -- the return reading (a draft wired to no run) -------------------------------------------------------------
@@ -1151,7 +1188,9 @@ def test_the_reading_with_a_size_rule_that_bites():
 
 
 def test_the_reading_on_a_weekly_door():
-    panel = {**_panel("weekly", sessions_n=150), "band_floor_sessions": 25}
+    """The band's floor of 60, counted in held sessions (§381), lets a weekly book through to the reading."""
+    panel = _panel("weekly", sessions_n=150)
+    assert panel["band_floor_sessions"] == 60
     door_out = ept.door(**panel)
     assert door_out["period"] == "WEEKLY" and door_out["stops"] == []
     out = ept.read_returns(**_reading(panel=panel, weekday=3))
