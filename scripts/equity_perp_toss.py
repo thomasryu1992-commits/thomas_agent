@@ -306,16 +306,22 @@ def count(feed: Any, *, clock: Callable[[], float] = time.monotonic,
 
 MINUTE_PAGE = 200                   # the candle request's documented maximum
 
-# The 2026 US regular-session calendar, as NYSE's and Nasdaq's public holiday pages listed it on 2026-12-14
-# (loop §372.3: the two agree for 2026; Cboe BZX's page was not read). A draft: the door's registration
-# reads the pages again and fixes the list.
-HOLIDAYS_2026 = frozenset({"2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
-                           "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25"})
-EARLY_CLOSES_2026 = {"2026-11-27": (13, 0), "2026-12-24": (13, 0)}    # New York time
+# The US regular-session calendar the door's reads can reach: the 30 sessions before the 1-hour book's first
+# bar (2026-01-08) start 2025-11-24 (loop §379.5), and the pull ends in 2026. 2026 is as NYSE's and Nasdaq's public
+# holiday pages listed it on 2026-12-14 and 2026-12-15, and Cboe's 2026 equities table names the same days
+# (loop §372.3, §383.2, §384). The 2025 tail is from ICE's 2024 release of the 2025–2027 calendar (loop
+# §383.2); Cboe's page does not carry 2025. A draft: the door's registration reads the pages again and fixes
+# the list. A day outside the held span stops.
+CALENDAR_SPAN = ("2025-11-24", "2026-12-31")
+HOLIDAYS = frozenset({"2025-11-27", "2025-12-25",
+                      "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
+                      "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25"})
+EARLY_CLOSES = {"2025-11-28": (13, 0), "2025-12-24": (13, 0),
+                "2026-11-27": (13, 0), "2026-12-24": (13, 0)}    # New York time
 REGULAR_OPEN, REGULAR_CLOSE = (9, 30), (16, 0)                          # New York time
 # New York's clock as fixed offsets, because no tzdata is assumed in the container: daylight time ran from
-# Sunday 2026-03-08 to Sunday 2026-11-01 (checked against the host's tzdata on 2026-12-14), so a trading day
-# inside that span is UTC-4 and any other UTC-5.
+# Sunday 2026-03-08 to Sunday 2026-11-01 and ended on Sunday 2025-11-02 (checked against the host's tzdata on
+# 2026-12-14 and 2026-12-15), so a trading day inside the 2026 span is UTC-4 and any other held day UTC-5.
 DAYLIGHT_2026 = ("2026-03-08", "2026-11-01")
 
 # A funding file larger than this is no fetch's file: the largest held on 2026-12-14 was under 1 MB. The
@@ -329,12 +335,12 @@ def _new_york(date: datetime.date) -> datetime.timezone:
 
 
 def regular_session(day: str) -> tuple[datetime.datetime, datetime.datetime] | None:
-    """A 2026 US trading day's regular session as (open, close) in UTC, or ``None`` on a weekend or a
-    holiday. Any other year stops: the calendar holds 2026 only."""
+    """A US trading day's regular session as (open, close) in UTC, or ``None`` on a weekend or a holiday. A day
+    outside ``CALENDAR_SPAN`` stops: the calendar holds nothing else."""
     date = datetime.date.fromisoformat(day)
-    if date.year != 2026:
-        raise Stopped("CALENDAR_YEAR_NOT_HELD", day)
-    if date.weekday() >= 5 or day in HOLIDAYS_2026:
+    if not CALENDAR_SPAN[0] <= date.isoformat() <= CALENDAR_SPAN[1]:
+        raise Stopped("CALENDAR_DAY_NOT_HELD", day)
+    if date.weekday() >= 5 or day in HOLIDAYS:
         return None
     zone = _new_york(date)
 
@@ -342,7 +348,7 @@ def regular_session(day: str) -> tuple[datetime.datetime, datetime.datetime] | N
         return datetime.datetime(date.year, date.month, date.day, *hour_minute, tzinfo=zone).astimezone(
             datetime.timezone.utc)
 
-    return at(REGULAR_OPEN), at(EARLY_CLOSES_2026.get(day, REGULAR_CLOSE))
+    return at(REGULAR_OPEN), at(EARLY_CLOSES.get(day, REGULAR_CLOSE))
 
 
 def hour_ends(day: str) -> list[datetime.datetime]:
@@ -376,7 +382,9 @@ def bar_time(candle: Any, what: str) -> datetime.datetime:
 
 def minute_params(symbol: str, before: str, *, adjusted: bool) -> dict[str, str]:
     """One minute-bar page's query. ``adjusted`` has no default: Toss's default is the adjusted price, and the
-    value is the registration's (loop §370.1, §372.1)."""
+    value is the registration's (loop §370.1, §372.1). Across a split the two reads pull opposite ways (loop
+    §387): adjusted minute bars set against the perp's raw price make every gap before the split ratio − 1, so
+    the gaps want unadjusted bars, while the daily closes for vol and beta want adjusted ones."""
     return {"symbol": symbol, "interval": "1m", "count": str(MINUTE_PAGE), "before": before,
             "adjusted": "true" if adjusted else "false"}
 
@@ -1021,6 +1029,20 @@ P_LINE = 0.05
 SHARPE_LINE, PERCENT_LINE, DRAWDOWN_LINE = 1.0, 15.0, -0.30
 LISTING_AGE_DAYS = 90
 FUNDING_SIDES = ("long_pays_positive", "short_pays_positive")
+# How a listed split or reverse split meets a held position (loop §386.3). The venue settles every open position
+# at the cash closing auction and reopens the market at the split-adjusted price; Hyperliquid cannot rescale a
+# position (the corporate-action notices of 2026-11-19 and 2026-12-07). Which way the reading follows is the
+# registration's, so there is no default: "count_next_fill" closes the position at the settle price and
+# buys back at the next fill point whose target holds the name (§386.3 가1); "count_first_bar" buys back the
+# last target at the first bar with a trade after the settlement (가2); "splice" holds through and joins the
+# prices by the ratio (나). Keeping the name out before the event (다) needs a date the event was knowable
+# on, which is not read, so it is not offered.
+SETTLEMENTS = ("count_next_fill", "count_first_bar", "splice")
+# The guard against a split nobody listed (loop §386.4): a perp's day-over-day ratio set against the cash side's
+# adjusted return for the same two sessions. A split or reverse split moves the perp alone; a real move shows
+# on both. 0.3 in log terms is a choice made here (§386.4 [내 고름]): it catches a 3-for-2 split (0.405) and
+# stays far from a day's own noise between a perp's last in-session bar and the cash close.
+PRICE_STEP_BOUND = 0.3
 
 
 def utc_day(hour_end: datetime.datetime) -> datetime.date:
@@ -1032,7 +1054,8 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
               hours: Sequence[datetime.datetime], prices: Mapping[str, Mapping[datetime.datetime, float]],
               trades_at: Mapping[str, Mapping[datetime.datetime, int]],
               funding: Mapping[str, Mapping[datetime.datetime, float]], funding_sign: str, bridge_name: str,
-              unit: float, listed: Mapping[str, datetime.date], session_days: set[str]) -> dict[str, Any]:
+              unit: float, listed: Mapping[str, datetime.date], session_days: set[str],
+              events: Sequence[Mapping[str, Any]], settlement: str) -> dict[str, Any]:
     """The book's hourly accounts, by UTC day. Each setting's target (scale × weight, and scale × the bridge on
     ``bridge_name``) is bought at the close of the point ``offset`` points after it (1: the next point, §358.1;
     2: the one-point-later book, §357.4). A quantity is held to the next fill, so a position's value moves
@@ -1043,9 +1066,26 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
     without a price bar carries the last price. Net is also split by listing age over every hour handed in
     (§357.4 cell 11, §334.3), the bridge in neither part; a name without a listing date stops the reading, and
     each part counts its names and the sessions (``session_days``) it was held on. A fill whose hour is not
-    among ``hours`` stops the reading rather than vanish."""
+    among ``hours`` stops the reading rather than vanish.
+
+    ``events`` are the listed splits and reverse splits, each ``{"name", "hour", "ratio", "price"}``: the UTC
+    hour end the venue settles in, the new shares per old share (8 for an 8-for-1 split, 0.125 for a 1-for-8
+    reverse split) and the settle price, or ``None`` to stand in the perp's last price at that hour (the
+    documented price is the cash close; the stand-in misses the gap at the close, §386.3). ``settlement`` is
+    one of ``SETTLEMENTS``. Settling costs nothing (the notices); buying back is an ordinary trade at ``unit``.
+    Under "count_first_bar" the buy-back is outside any fill, so it is counted apart (``reentered``) and not in
+    the turnover per fill. An event whose hour is not among ``hours`` stops the reading."""
     if funding_sign not in FUNDING_SIDES:
         raise ValueError(f"funding_sign must be one of {FUNDING_SIDES}")
+    if settlement not in SETTLEMENTS:
+        raise ValueError(f"settlement must be one of {SETTLEMENTS}")
+    at_hour: dict[datetime.datetime, list[Mapping[str, Any]]] = {}
+    for event in events:
+        if event["hour"] not in hours:
+            raise ValueError("EVENT_HOUR_MISSING: a listed event's hour is not among the hours handed in")
+        if not event["ratio"] > 0:
+            raise ValueError("EVENT_RATIO_NOT_POSITIVE")
+        at_hour.setdefault(event["hour"], []).append(event)
     sign = 1.0 if funding_sign == FUNDING_SIDES[0] else -1.0
     fills: dict[datetime.datetime, dict[str, float]] = {}
     for row in rows:
@@ -1064,7 +1104,10 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
     age_names: dict[str, set[str]] = {"young": set(), "old": set()}
     age_days: dict[str, set[str]] = {"young": set(), "old": set()}
     traded: list[float] = []
-    counts = Counter({"unfilled": 0, "carried_hours": 0, "funding_missing_hours": 0})
+    counts = Counter({"unfilled": 0, "carried_hours": 0, "funding_missing_hours": 0, "settled": 0,
+                      "settled_at_perp_price": 0, "reentered": 0})
+    aimed: dict[str, float] = {}       # each name's target at the last fill, for "count_first_bar"
+    waiting: set[str] = set()          # names settled and not yet bought back under "count_first_bar"
 
     def age(s: str, day: datetime.date) -> str | None:
         if s == bridge_name:
@@ -1076,6 +1119,16 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
         if day.isoformat() in session_days:
             age_days[bucket].add(day.isoformat())
         return bucket
+
+    def splice(hour: datetime.datetime) -> None:
+        """Under "splice", what is held when the hour ends, a buy at this hour included, is read on the old
+        share basis from here on: the next price is divided back by the ratio."""
+        if settlement != "splice":
+            return
+        for event in at_hour.get(hour, ()):
+            if event["name"] in held:
+                last[event["name"]] /= event["ratio"]
+                counts["settled"] += 1
 
     for hour in hours:
         day = utc_day(hour)
@@ -1099,16 +1152,51 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
             held[s] = now
             if (bucket := age(s, day)) is not None:
                 ages[bucket] += now - value + pay
+        settled_now: set[str] = set()     # halted for the rest of this hour: nothing is bought at the old basis
+        for event in at_hour.get(hour, ()) if settlement != "splice" else ():
+            s = event["name"]
+            if s not in held:
+                continue
+            if event["price"] is None:
+                counts["settled_at_perp_price"] += 1
+            else:                               # mark to the settle price before the position closes
+                now = held[s] * event["price"] / last[s]
+                book["gross"] += now - held[s]
+                if (bucket := age(s, day)) is not None:
+                    ages[bucket] += now - held[s]
+                held[s] = now
+            held.pop(s)
+            last.pop(s)
+            counts["settled"] += 1
+            settled_now.add(s)
+            if settlement == "count_first_bar" and aimed.get(s):
+                waiting.add(s)
         target = fills.get(hour)
         if target is None:
+            for s in sorted(waiting - settled_now):
+                price = prices.get(s, {}).get(hour)
+                if price is None or trades_at.get(s, {}).get(hour, 0) < 1:
+                    continue
+                want = aimed.get(s, 0.0)
+                waiting.discard(s)
+                if not want:
+                    continue
+                book["cost"] += abs(want) * unit
+                if (bucket := age(s, day)) is not None:
+                    ages[bucket] -= abs(want) * unit
+                held[s], last[s] = want, price
+                counts["reentered"] += 1
+            splice(hour)
             continue
+        waiting &= settled_now                   # a fill sets every name afresh, but not one halted this hour
+        aimed = dict(target)
         moved = 0.0
         for s in sorted(set(held) | set(target)):
             want, have = target.get(s, 0.0), held.get(s, 0.0)
             if want == have:
                 continue
             price = prices.get(s, {}).get(hour)
-            if price is None or trades_at.get(s, {}).get(hour, 0) < 1:
+            if price is None or trades_at.get(s, {}).get(hour, 0) < 1 or s in settled_now:
                 counts["unfilled"] += 1
                 continue
             paid = abs(want - have) * unit
@@ -1122,6 +1210,7 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
                 held.pop(s)
                 last.pop(s)
         traded.append(moved / 2)
+        splice(hour)
     for book in daily.values():
         book["net"] = book["gross"] + book["funding"] - book["cost"]
     first = min((utc_day(h) for h in fills), default=None)
@@ -1130,6 +1219,76 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
             "ages_raw": ages, "turnover": statistics.fmean(traded) if traded else None, "counts": dict(counts),
             "bridge_from": min((utc_day(point_hours[r["i"] + offset]) for r in rows
                                 if r["set"] and r["bridged"]), default=None)}
+
+
+def price_steps(*, prices: Mapping[str, Mapping[datetime.datetime, float]],
+                closes: Mapping[str, Mapping[str, float]], sessions: Sequence[str],
+                events: Sequence[Mapping[str, Any]], bound: float = PRICE_STEP_BOUND) -> dict[str, int]:
+    """Check every name handed in for a price step the cash side does not share, before any book runs (loop
+    §386.4). For each name, its perp price at the last hour end inside each regular session that has one is
+    paired with the cash side's adjusted close of that session; two such sessions in a row give a perp log
+    return and a cash log return. A listed event at or after the first hour and before the second (its hour is
+    the settle hour, whose price is still on the old basis) adds log(ratio) to the perp's side.
+    A difference past ``bound`` with no listed event stops the reading (``UNLISTED_PRICE_STEP``); one past it
+    with a listed event means the event does not match the prices (``LISTED_EVENT_STEP_MISMATCH``). A name
+    with no cash closes, or with closes that make no pair, cannot be checked and is counted.
+
+    Each listed event is also checked on the perp alone, because ``held_book`` settles after it marks the
+    event's hour: the last perp price at or before the hour and the first after it must differ by the ratio,
+    within ``bound`` (``EVENT_HOUR_MISMATCH`` otherwise; ``EVENT_PRICES_MISSING`` when either is absent). An
+    event listed an hour early or late fails here and nowhere else.
+
+    What it cannot see (loop §387): a split in cash closes that come back unadjusted moves both sides, so an
+    unlisted one passes and a listed one shows as a mismatch; hours after the last session's final in-session
+    bar are not paired. Only counts come back, never a name."""
+    out = Counter({"pairs": 0, "names_unchecked": 0, "events_met": 0, "events_checked": 0})
+    unlisted = mismatched = 0
+    by_name: dict[str, list[Mapping[str, Any]]] = {}
+    for event in events:
+        by_name.setdefault(event["name"], []).append(event)
+        series = prices.get(event["name"], {})
+        before = [h for h in series if h <= event["hour"]]
+        after = [h for h in series if h > event["hour"]]
+        if not before or not after:
+            raise ValueError("EVENT_PRICES_MISSING: a listed event has no perp price on one side of its hour")
+        step = math.log(series[min(after)] / series[max(before)]) + math.log(event["ratio"])
+        if abs(step) > bound:
+            raise ValueError("EVENT_HOUR_MISMATCH: a listed event's ratio is not the perp's step at its hour")
+        out["events_checked"] += 1
+    ends = {session: hour_ends(session) for session in sessions}
+    for name in sorted(prices):
+        cash = closes.get(name)
+        if not cash:
+            out["names_unchecked"] += 1
+            continue
+        before: tuple[datetime.datetime, float, float] | None = None
+        pairs = out["pairs"]
+        for session in sessions:
+            perp = next(((h, prices[name][h]) for h in reversed(ends[session]) if h in prices[name]), None)
+            if perp is None or session not in cash:
+                continue
+            if before is not None:
+                (h0, p0, c0), (h1, p1), c1 = before, perp, cash[session]
+                diff = math.log(p1 / p0) - math.log(c1 / c0)
+                spanned = [e for e in by_name.get(name, ()) if h0 <= e["hour"] < h1]
+                for event in spanned:
+                    diff += math.log(event["ratio"])
+                    out["events_met"] += 1
+                out["pairs"] += 1
+                if abs(diff) > bound:
+                    if spanned:
+                        mismatched += 1
+                    else:
+                        unlisted += 1
+            before = (perp[0], perp[1], cash[session])
+        if out["pairs"] == pairs:
+            out["names_unchecked"] += 1
+    if unlisted:
+        raise ValueError(f"UNLISTED_PRICE_STEP: {unlisted} perp step(s) the cash side does not share and no "
+                         "listed event explains")
+    if mismatched:
+        raise ValueError(f"LISTED_EVENT_STEP_MISMATCH: {mismatched} listed event(s) do not match the prices")
+    return dict(out)
 
 
 def day_series(daily: Mapping[datetime.date, Mapping[str, float]], first: datetime.date, end: datetime.date,
@@ -1228,18 +1387,22 @@ def read_returns(*, door_out: Mapping[str, Any], points: Sequence[tuple[str, str
                  funding: Mapping[str, Mapping[datetime.datetime, float]], funding_sign: str, bridge_name: str,
                  listed: Mapping[str, datetime.date], middle_name: str, clock: str, weekday: int | None,
                  sigma_missing: str, seed: str, span_end: datetime.date,
+                 events: Sequence[Mapping[str, Any]], settlement: str,
                  controls: int = CONTROL_BOOKS) -> dict[str, Any]:
     """The first judgment and its facts, read once (§353.1), behind a door that stopped nothing. The door's
     inputs are handed in again with the perp's hourly closes, trade counts and funding, ``point_hours[i]``
     the UTC hour end of point i, and ``span_end`` the registered last day (the last complete month before the
     registration reaches main). Data past ``span_end`` is refused, not cut. ``controls`` is 300 in the record;
-    a smaller count is for invented panels."""
+    a smaller count is for invented panels. ``events`` and ``settlement`` are as for :func:`held_book`; every
+    name handed in passes :func:`price_steps` before any book runs."""
     if door_out.get("stops") or door_out.get("period") not in ("DAILY", "WEEKLY"):
         return {"refused": list(door_out.get("stops") or [door_out.get("period")])}
     end = datetime.datetime.combine(span_end + datetime.timedelta(days=1), datetime.time(0),
                                     tzinfo=datetime.timezone.utc)
     if any(h > end for h in hours) or any(h > end for h in point_hours):
         raise ValueError("READ_PAST_SPAN_END: the handed data runs past the registered last day")
+    steps = price_steps(prices=prices, closes={**closes, bridge_name: reference}, sessions=sessions,
+                        events=events)                      # the bridge is checked against the reference
     period = door_out["period"]
     order = {session: k for k, session in enumerate(sessions)}
     window = panel_window(sessions, closes, reference)
@@ -1256,7 +1419,8 @@ def read_returns(*, door_out: Mapping[str, Any], points: Sequence[tuple[str, str
     def run(rows: Sequence[Mapping[str, Any]], offset: int = 1, unit: float = UNIT_COST) -> dict[str, Any]:
         return held_book(rows, offset=offset, point_hours=point_hours, hours=hours, prices=prices,
                          trades_at=trades_at, funding=funding, funding_sign=funding_sign,
-                         bridge_name=bridge_name, unit=unit, listed=listed, session_days=set(sessions))
+                         bridge_name=bridge_name, unit=unit, listed=listed, session_days=set(sessions),
+                         events=events, settlement=settlement)
 
     rows = settings(book_at)
     book = run(rows)
@@ -1308,6 +1472,7 @@ def read_returns(*, door_out: Mapping[str, Any], points: Sequence[tuple[str, str
                         "without": leftover([r for r in live if not r["bridged"]])},
         "turnover_per_fill": book["turnover"],
         "counts": book["counts"],
+        "price_steps": steps,
         "span": {"first_day": first.isoformat(), "end": span_end.isoformat(), "months": len(months)},
     }
 

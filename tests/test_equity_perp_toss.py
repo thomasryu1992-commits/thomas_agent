@@ -405,28 +405,34 @@ def test_no_run_reaches_the_pull_pieces(monkeypatch, gate_open):
     assert stop.value.code == ept.EXIT_USAGE and (fake.tokens, fake.gets) == (0, [])
 
 
-# New York's 2026 sessions in UTC, as the host's tzdata gave them on 2026-12-14 (the script itself carries
-# fixed offsets, because the container's tzdata is not known).
+# New York's sessions in UTC, as the host's tzdata gave them on 2026-12-14 and 2026-12-15 (the script itself
+# carries fixed offsets, because the container's tzdata is not known).
 @pytest.mark.parametrize("day, opens, closes", [
     ("2026-03-06", "2026-03-06T14:30:00+00:00", "2026-03-06T21:00:00+00:00"),   # the last Friday on UTC-5
     ("2026-03-09", "2026-03-09T13:30:00+00:00", "2026-03-09T20:00:00+00:00"),   # the first Monday on UTC-4
     ("2026-10-30", "2026-10-30T13:30:00+00:00", "2026-10-30T20:00:00+00:00"),
     ("2026-11-02", "2026-11-02T14:30:00+00:00", "2026-11-02T21:00:00+00:00"),
     ("2026-11-27", "2026-11-27T14:30:00+00:00", "2026-11-27T18:00:00+00:00"),   # closes at 13:00 New York
+    ("2025-11-24", "2025-11-24T14:30:00+00:00", "2025-11-24T21:00:00+00:00"),   # the held span's first day
+    ("2025-11-28", "2025-11-28T14:30:00+00:00", "2025-11-28T18:00:00+00:00"),   # 13:00, ICE's 2024 release
+    ("2025-12-24", "2025-12-24T14:30:00+00:00", "2025-12-24T18:00:00+00:00"),
+    ("2025-12-31", "2025-12-31T14:30:00+00:00", "2025-12-31T21:00:00+00:00"),
 ])
 def test_a_regular_session_in_utc(day, opens, closes):
     assert ept.regular_session(day) == (_utc(opens), _utc(closes))
 
 
-@pytest.mark.parametrize("day", ["2026-07-03", "2026-11-26", "2026-04-03", "2026-12-19", "2026-12-20"])
+@pytest.mark.parametrize("day", ["2026-07-03", "2026-11-26", "2026-04-03", "2026-12-19", "2026-12-20",
+                                 "2025-11-27", "2025-12-25", "2025-11-29"])
 def test_a_holiday_or_a_weekend_has_no_session(day):
     assert ept.regular_session(day) is None and ept.hour_ends(day) == []
 
 
-def test_the_calendar_holds_2026_only():
+@pytest.mark.parametrize("day", ["2027-01-04", "2025-11-21", "2025-11-23", "2024-12-31"])
+def test_the_calendar_holds_its_span_only(day):
     with pytest.raises(ept.Stopped) as stop:
-        ept.regular_session("2027-01-04")
-    assert stop.value.name == "CALENDAR_YEAR_NOT_HELD"
+        ept.regular_session(day)
+    assert stop.value.name == "CALENDAR_DAY_NOT_HELD"
 
 
 @pytest.mark.parametrize("day, first, last, count", [
@@ -974,12 +980,14 @@ def test_held_book_by_hand():
                         prices={"A": {h[1]: 100.0, h[2]: 110.0, h[3]: 121.0}},
                         trades_at={"A": dict.fromkeys(h, 1)}, funding={"A": {h[2]: 0.0001}},
                         funding_sign="long_pays_positive", bridge_name="SP", unit=0.001,
-                        listed={"A": datetime.date(2026, 1, 1)}, session_days={"2026-03-02", "2026-03-03"})
+                        listed={"A": datetime.date(2026, 1, 1)}, session_days={"2026-03-02", "2026-03-03"}, events=[],
+                        settlement="count_next_fill")
     day = out["daily"][datetime.date(2026, 3, 2)]
     assert day["gross"] == pytest.approx(0.21) and day["funding"] == pytest.approx(-0.00011)
     assert day["cost"] == pytest.approx(0.001 + 0.71 * 0.001)
     assert out["daily"][datetime.date(2026, 3, 3)] == {"gross": 0.0, "funding": 0.0, "cost": 0.0, "net": 0.0}
-    assert out["counts"] == {"unfilled": 0, "carried_hours": 1, "funding_missing_hours": 2}
+    assert out["counts"] == {"unfilled": 0, "carried_hours": 1, "funding_missing_hours": 2, "settled": 0,
+                             "settled_at_perp_price": 0, "reentered": 0}
     assert out["first_day"] == datetime.date(2026, 3, 2) and out["bridge_from"] is None
     assert out["ages_raw"]["young"] == pytest.approx(day["net"])           # listed 60 days before
     assert out["ages"] == {"young": "FLOOR", "old": "FLOOR"}                # one name, two sessions
@@ -989,7 +997,8 @@ def test_held_book_by_hand():
 def test_held_book_short_side_unfilled_names_and_funding_side():
     h = [_hour_end("2026-03-02", k) for k in (14, 15, 16)]
     base = dict(offset=1, point_hours=h, hours=h, bridge_name="SP", unit=0.0,
-                listed={"S": datetime.date(2020, 1, 1), "T": datetime.date(2020, 1, 1)}, session_days=set())
+                listed={"S": datetime.date(2020, 1, 1), "T": datetime.date(2020, 1, 1)}, session_days=set(),
+                events=[], settlement="count_next_fill")
     out = ept.held_book([_row(0, {"S": -1.0, "T": 1.0})], prices={"S": {h[1]: 50.0, h[2]: 100.0}, "T": {h[1]: 10.0}},
                         trades_at={"S": {h[1]: 3}, "T": {h[1]: 0}}, funding={"S": {h[2]: 0.01}},
                         funding_sign="long_pays_positive", **base)
@@ -1017,7 +1026,8 @@ def test_held_book_carries_the_bridge_with_the_book():
     out = ept.held_book([_row(0, {"A": 1.0}, hedge=-0.4, bridged=True)], offset=1, point_hours=h, hours=h,
                         prices={"A": {h[1]: 10.0, h[2]: 11.0}, "SP": {h[1]: 100.0, h[2]: 101.0}},
                         trades_at={"A": {h[1]: 1}, "SP": {h[1]: 1}}, funding={}, funding_sign="long_pays_positive",
-                        bridge_name="SP", unit=0.001, listed={"A": datetime.date(2025, 1, 1)}, session_days=set())
+                        bridge_name="SP", unit=0.001, listed={"A": datetime.date(2025, 1, 1)}, session_days=set(),
+                        events=[], settlement="count_next_fill")
     day = out["daily"][datetime.date(2026, 3, 18)]
     assert day["gross"] == pytest.approx(0.1 - 0.004) and day["cost"] == pytest.approx(1.4 * 0.001)
     assert out["bridge_from"] == datetime.date(2026, 3, 18)
@@ -1081,7 +1091,8 @@ def _reading(panel_kind: str = "daily", panel=None, **over):
                 sessions=panel["sessions"], closes=panel["closes"], reference=panel["reference"],
                 bridge=panel["bridge"], hours=hours, prices=prices, trades_at=trades, funding=funding,
                 funding_sign="long_pays_positive", bridge_name="SP", listed=listed, middle_name="out",
-                clock="11:00", weekday=None, sigma_missing="hold", seed="invented", span_end=span_end, controls=4)
+                clock="11:00", weekday=None, sigma_missing="hold", seed="invented", span_end=span_end, controls=4,
+                events=[], settlement="count_next_fill")
     return {**args, **over}
 
 
@@ -1100,7 +1111,7 @@ def test_the_reading_on_an_invented_panel_names_no_one():
     out = ept.read_returns(**args)
     assert set(out) == {"judgment", "controls", "delayed", "cost_double", "unsized", "parts_percent",
                         "monthly_percent", "bridge_before", "bridge_after", "listing_age_percent", "bridge_size",
-                        "turnover_per_fill", "counts", "span"}
+                        "turnover_per_fill", "counts", "price_steps", "span"}
     j = out["judgment"]
     assert j["months"] == len(out["monthly_percent"]) >= 2 and j["sharpe"] is not None and j["clears"] in (True, False)
     assert j["p"] in {k / 5 for k in range(1, 6)}                       # (1 + k) ÷ (4 + 1)
@@ -1141,7 +1152,7 @@ def test_the_listing_age_parts_add_up_to_the_whole_run_without_a_bridge():
     book = ept.held_book(rows, offset=1, point_hours=args["point_hours"], hours=args["hours"], prices=args["prices"],
                          trades_at=args["trades_at"], funding=args["funding"], funding_sign="long_pays_positive",
                          bridge_name="SP", unit=ept.UNIT_COST, listed=args["listed"],
-                         session_days=set(args["sessions"]))
+                         session_days=set(args["sessions"]), events=[], settlement="count_next_fill")
     whole = sum(d["net"] for d in book["daily"].values())
     assert book["ages_raw"]["young"] + book["ages_raw"]["old"] == pytest.approx(whole)
     assert out["listing_age_percent"] == book["ages"]
@@ -1159,7 +1170,7 @@ def test_held_book_does_not_look_ahead():
     run = lambda prices, funding, trades: ept.held_book(  # noqa: E731
         rows, offset=1, point_hours=args["point_hours"], hours=args["hours"], prices=prices, trades_at=trades,
         funding=funding, funding_sign="long_pays_positive", bridge_name="SP", unit=ept.UNIT_COST,
-        listed=args["listed"], session_days=set(args["sessions"]))
+        listed=args["listed"], session_days=set(args["sessions"]), events=[], settlement="count_next_fill")
     before = run(args["prices"], args["funding"], args["trades_at"])
     late = lambda table, f: {n: {h: (f(v) if h > cut else v) for h, v in row.items()} for n, row in table.items()}  # noqa: E731
     after = run(late(args["prices"], lambda v: v * 1.5), late(args["funding"], lambda v: -v),
@@ -1202,7 +1213,8 @@ def test_a_point_that_sets_no_book_trades_nothing():
     h = [_hour_end("2026-03-02", k) for k in (14, 15, 16, 17)]
     args = dict(offset=1, point_hours=h, hours=h, prices={"A": {h[1]: 100.0, h[2]: 110.0, h[3]: 121.0}},
                 trades_at={"A": dict.fromkeys(h, 1)}, funding={}, funding_sign="long_pays_positive",
-                bridge_name="SP", unit=0.001, listed={"A": datetime.date(2020, 1, 1)}, session_days=set())
+                bridge_name="SP", unit=0.001, listed={"A": datetime.date(2020, 1, 1)}, session_days=set(),
+                events=[], settlement="count_next_fill")
     out = ept.held_book([_row(0, {"A": 1.0}), _row(2, {"A": 1.0}, scale=0.5, set_=False)], **args)
     assert out["daily"][datetime.date(2026, 3, 2)]["cost"] == pytest.approx(0.001)    # the first buy only
     assert out["daily"][datetime.date(2026, 3, 2)]["gross"] == pytest.approx(0.21)
@@ -1214,3 +1226,196 @@ def test_the_scale_moves_only_where_a_book_is_set():
     rows = ept.book_settings([0, 1, 2], books.get, window, lambda i: 0, set(), sigma_missing="one")
     assert [r["set"] for r in rows] == [True, False, True]
     assert rows[1]["scale"] == rows[0]["scale"] and rows[1]["sigma"] == rows[0]["sigma"]
+
+
+# -- splits and reverse splits (loop §386; a draft wired to no run) --------------------------------------------
+
+def _split_hours():
+    return [_hour_end("2026-11-19", k) for k in (19, 20, 21, 22)] + [_hour_end("2026-11-20", k) for k in (14, 15)]
+
+
+def _split_book(settlement, *, price=None, side=1.0, ratio=8.0, events=True, second_fill=True):
+    """One name bought at 20:00 (800), the venue settles it at 21:00 (still 800 on the old basis), the market
+    reopens at the split-adjusted price (100 at 22:00 and next morning, then 110 at 15:00), and a second fill at
+    14:00 sets the same target. ``ratio`` 0.125 with prices ×64 is a 1-for-8 reverse split of the same move."""
+    h = _split_hours()
+    old, new = (800.0, 100.0) if ratio > 1 else (10.0, 80.0)
+    rows = [_row(0, {"A": side})] + ([_row(3, {"A": side})] if second_fill else [])
+    return ept.held_book(rows, offset=1, point_hours=h, hours=h,
+                         prices={"A": {h[1]: old, h[2]: old, h[3]: new, h[4]: new, h[5]: new * 1.1}},
+                         trades_at={"A": dict.fromkeys(h, 1)}, funding={}, funding_sign="long_pays_positive",
+                         bridge_name="SP", unit=0.001, listed={"A": datetime.date(2020, 1, 1)}, session_days=set(),
+                         events=[{"name": "A", "hour": h[2], "ratio": ratio, "price": price}] if events else [],
+                         settlement=settlement)
+
+
+def _total(out, part):
+    return sum(d[part] for d in out["daily"].values())
+
+
+def test_an_unlisted_split_is_a_loss_the_book_never_took():
+    """The draft before §386: an 8-for-1 split read as a price move takes 87.5% off a long and adds it to a
+    short (here with the morning's 10% on top). This is what ``price_steps`` stops before any book runs."""
+    assert _total(_split_book("count_next_fill", events=False, second_fill=False), "gross") == pytest.approx(
+        110 / 800 - 1)
+    assert _total(_split_book("count_next_fill", events=False, second_fill=False, side=-1.0),
+                  "gross") == pytest.approx(1 - 110 / 800)
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_counting_the_settlement_closes_the_position_and_buys_back_at_the_next_fill(side):
+    out = _split_book("count_next_fill", side=side)
+    assert _total(out, "gross") == pytest.approx(0.1 * side)        # only the move after the buy-back at 14:00
+    assert _total(out, "cost") == pytest.approx(2 * 0.001)          # settling costs nothing, buying back is a trade
+    assert out["counts"]["settled"] == 1 and out["counts"]["settled_at_perp_price"] == 1
+    assert out["counts"]["reentered"] == 0
+
+
+def test_the_settle_price_is_marked_before_the_position_closes():
+    """The documented price is the cash close; 820 against the perp's 800 adds the 2.5% the stand-in misses."""
+    out = _split_book("count_next_fill", price=820.0, second_fill=False)
+    assert _total(out, "gross") == pytest.approx(0.025)
+    assert out["counts"]["settled_at_perp_price"] == 0
+
+
+def test_counting_the_settlement_buys_back_at_the_first_bar_with_a_trade():
+    """§386.3 가2: the last target is bought back at 22:00, the first hour after the settlement with a trade,
+    so the morning's 10% counts; the 14:00 fill finds the target already held and trades nothing."""
+    out = _split_book("count_first_bar")
+    assert _total(out, "gross") == pytest.approx(0.1)
+    assert out["counts"]["reentered"] == 1
+    assert _total(out, "cost") == pytest.approx(0.001 + 0.001)          # the first buy and the buy-back
+    nofill = _split_book("count_first_bar", second_fill=False)
+    assert _total(nofill, "gross") == pytest.approx(0.1) and nofill["counts"]["reentered"] == 1
+
+
+@pytest.mark.parametrize("ratio", [8.0, 0.125])
+def test_splicing_holds_through_at_no_cost(ratio):
+    out = _split_book("splice", ratio=ratio, second_fill=False)
+    assert _total(out, "gross") == pytest.approx(0.1) and _total(out, "cost") == pytest.approx(0.001)
+    assert out["counts"]["settled"] == 1
+
+
+def test_a_reverse_split_counted_settles_at_zero_and_does_not_book_seven_times():
+    unlisted = _split_book("count_next_fill", ratio=0.125, events=False, second_fill=False)
+    assert _total(unlisted, "gross") == pytest.approx(88 / 10 - 1)
+    out = _split_book("count_next_fill", ratio=0.125, second_fill=False)
+    assert _total(out, "gross") == pytest.approx(0.0) and not out["counts"]["reentered"]
+
+
+def test_nothing_is_bought_back_in_the_settle_hour():
+    """A fill that falls in the settle hour cannot buy at the old basis: the name is left unfilled there."""
+    h = _split_hours()
+    out = ept.held_book([_row(0, {"A": 1.0}), _row(1, {"A": 1.0}, scale=0.5)], offset=1, point_hours=h,
+                        hours=h, prices={"A": {h[1]: 800.0, h[2]: 800.0, h[3]: 100.0}},
+                        trades_at={"A": dict.fromkeys(h, 1)}, funding={}, funding_sign="long_pays_positive",
+                        bridge_name="SP", unit=0.001, listed={"A": datetime.date(2020, 1, 1)}, session_days=set(),
+                        events=[{"name": "A", "hour": h[2], "ratio": 8.0, "price": None}],
+                        settlement="count_next_fill")
+    assert _total(out, "gross") == pytest.approx(0.0) and out["counts"]["unfilled"] == 1
+
+
+def test_a_bad_event_or_settlement_stops():
+    h = _split_hours()
+    base = dict(offset=1, point_hours=[h[0]], hours=h, prices={}, trades_at={}, funding={},
+                funding_sign="long_pays_positive", bridge_name="SP", unit=0.0, listed={}, session_days=set())
+    with pytest.raises(ValueError, match="settlement must be"):
+        ept.held_book([], events=[], settlement="drop_the_name", **base)
+    with pytest.raises(ValueError, match="EVENT_HOUR_MISSING"):
+        ept.held_book([], events=[{"name": "A", "hour": h[0] - datetime.timedelta(hours=5), "ratio": 8.0,
+                                   "price": None}], settlement="splice", **base)
+    with pytest.raises(ValueError, match="EVENT_RATIO_NOT_POSITIVE"):
+        ept.held_book([], events=[{"name": "A", "hour": h[2], "ratio": 0.0, "price": None}], settlement="splice",
+                      **base)
+
+
+def _steps_panel(perp_after: float, cash_after: float):
+    """Two 2026 sessions: the perp's last in-session bar and the cash adjusted close, 100 on the first."""
+    s1, s2 = "2026-11-18", "2026-11-19"
+    h1, h2 = ept.hour_ends(s1)[-1], ept.hour_ends(s2)[-1]
+    return dict(prices={"A": {h1: 100.0, h2: perp_after}, "SP": {h1: 50.0, h2: 51.0}},
+                closes={"A": {s1: 100.0, s2: cash_after}}, sessions=[s1, s2]), h1
+
+
+@pytest.mark.parametrize("perp, cash", [(60.0, 60.0), (100.0, 102.0), (125.0, 100.0)])
+def test_a_move_on_both_sides_or_inside_the_bound_passes(perp, cash):
+    args, _ = _steps_panel(perp, cash)
+    assert ept.price_steps(events=[], **args) == {"pairs": 1, "names_unchecked": 1, "events_met": 0,
+                                                  "events_checked": 0}
+
+
+@pytest.mark.parametrize("ratio", [8.0, 1.5, 0.125, 2.0])
+def test_an_unlisted_step_on_the_perp_alone_stops(ratio):
+    """8-for-1, 3-for-2, 1-for-8 and 2-for-1: each moves the perp alone by log(ratio), past 0.3."""
+    args, _ = _steps_panel(100.0 / ratio, 100.0)
+    with pytest.raises(ValueError, match="UNLISTED_PRICE_STEP"):
+        ept.price_steps(events=[], **args)
+
+
+def test_a_listed_event_explains_the_step_and_a_wrong_ratio_stops():
+    args, settle = _steps_panel(12.5, 100.0)
+    event = {"name": "A", "hour": settle, "ratio": 8.0, "price": None}
+    assert ept.price_steps(events=[event], **args)["events_met"] == 1
+    with pytest.raises(ValueError, match="EVENT_HOUR_MISMATCH"):
+        ept.price_steps(events=[{**event, "ratio": 2.0}], **args)
+
+
+def test_unadjusted_cash_closes_hide_an_unlisted_split_and_flag_a_listed_one():
+    """What the guard cannot see (§387): when the cash side steps too, an unlisted split passes, and a listed
+    one shows as a mismatch, the one sign that the closes came back unadjusted."""
+    args, settle = _steps_panel(12.5, 12.5)
+    assert ept.price_steps(events=[], **args)["pairs"] == 1
+    with pytest.raises(ValueError, match="LISTED_EVENT_STEP_MISMATCH"):
+        ept.price_steps(events=[{"name": "A", "hour": settle, "ratio": 8.0, "price": None}], **args)
+
+
+def test_the_reading_stops_on_a_step_planted_in_one_name():
+    args = _reading()
+    name, cut = sorted(args["closes"])[3], args["hours"][len(args["hours"]) // 2]
+    planted = {**args["prices"], name: {h: (v / 8 if h > cut else v) for h, v in args["prices"][name].items()}}
+    with pytest.raises(ValueError, match="UNLISTED_PRICE_STEP"):
+        ept.read_returns(**{**args, "prices": planted})
+    out = ept.read_returns(**args)
+    assert out["price_steps"]["pairs"] > 0 and out["price_steps"]["names_unchecked"] == 0      # the bridge too
+
+
+def test_a_spliced_listed_split_leaves_every_book_as_it_was():
+    """The events reach every book the reading runs, the 4 controls, the delayed and doubled-cost books
+    included: a ÷8 step planted in one name and listed with "splice" gives the reading of the unplanted panel."""
+    args = _reading()
+    cut = args["hours"][len(args["hours"]) // 2]
+    plain = ept.read_returns(**{**args, "settlement": "splice"})
+    for name in sorted(args["closes"]):
+        planted = {**args["prices"], name: {h: (v / 8 if h > cut else v) for h, v in args["prices"][name].items()}}
+        out = ept.read_returns(**{**args, "prices": planted, "settlement": "splice",
+                                  "events": [{"name": name, "hour": cut, "ratio": 8.0, "price": None}]})
+        if out["counts"]["settled"]:
+            break
+    assert out["counts"]["settled"] == 1 and out["price_steps"]["events_checked"] == 1
+    for key in set(plain) - {"counts", "price_steps"}:
+        assert _close(out[key], plain[key]), key
+
+
+def _close(a, b):
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_close(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
+    if isinstance(a, float) and isinstance(b, float):
+        return a == pytest.approx(b, rel=1e-9, abs=1e-12)
+    return a == b
+
+
+@pytest.mark.parametrize("shift", [-1, 1])
+def test_an_event_listed_an_hour_off_stops(shift):
+    """Listed an hour early or late, the session pair still holds the event, so only the perp-alone check sees
+    it; without that check the counting ways book the step and "splice" books it twice."""
+    h = _split_hours()
+    prices = {"A": {h[1]: 800.0, h[2]: 800.0, h[3]: 100.0, h[4]: 100.0}}
+    event = {"name": "A", "hour": h[2] + datetime.timedelta(hours=shift), "ratio": 8.0, "price": None}
+    with pytest.raises(ValueError, match="EVENT_HOUR_MISMATCH"):
+        ept.price_steps(prices=prices, closes={}, sessions=[], events=[event])
+    assert ept.price_steps(prices=prices, closes={}, sessions=[], events=[{**event, "hour": h[2]}])[
+        "events_checked"] == 1
+    with pytest.raises(ValueError, match="EVENT_PRICES_MISSING"):
+        ept.price_steps(prices=prices, closes={}, sessions=[], events=[{**event, "hour": h[4]}])
