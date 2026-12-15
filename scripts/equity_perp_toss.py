@@ -1030,8 +1030,8 @@ SHARPE_LINE, PERCENT_LINE, DRAWDOWN_LINE = 1.0, 15.0, -0.30
 LISTING_AGE_DAYS = 90
 FUNDING_SIDES = ("long_pays_positive", "short_pays_positive")
 # How a listed split or reverse split meets a held position (loop §386.3). The venue settles every open position
-# at the cash closing auction and reopens the market at the split-adjusted price; Hyperliquid cannot rescale a
-# position (the corporate-action notices of 2026-11-19 and 2026-12-07). Which way the reading follows is the
+# at the cash closing auction and reopens the market at the split-adjusted price; existing positions are not
+# rescaled or reopened (the corporate-action notices of 2026-11-19 and 2026-12-07). Which way the reading follows is the
 # registration's, so there is no default: "count_next_fill" closes the position at the settle price and
 # buys back at the next fill point whose target holds the name (§386.3 가1); "count_first_bar" buys back the
 # last target at the first bar with a trade after the settlement (가2); "splice" holds through and joins the
@@ -1155,6 +1155,7 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
         settled_now: set[str] = set()     # halted for the rest of this hour: nothing is bought at the old basis
         for event in at_hour.get(hour, ()) if settlement != "splice" else ():
             s = event["name"]
+            settled_now.add(s)                  # held or not, nothing is bought in the settle hour
             if s not in held:
                 continue
             if event["price"] is None:
@@ -1168,7 +1169,6 @@ def held_book(rows: Sequence[Mapping[str, Any]], *, offset: int, point_hours: Se
             held.pop(s)
             last.pop(s)
             counts["settled"] += 1
-            settled_now.add(s)
             if settlement == "count_first_bar" and aimed.get(s):
                 waiting.add(s)
         target = fills.get(hour)
@@ -1239,12 +1239,14 @@ def price_steps(*, prices: Mapping[str, Mapping[datetime.datetime, float]],
     event listed an hour early or late fails here and nowhere else.
 
     What it cannot see (loop §387): a split in cash closes that come back unadjusted moves both sides, so an
-    unlisted one passes and a listed one shows as a mismatch; hours after the last session's final in-session
-    bar are not paired. Only counts come back, never a name."""
+    unlisted one passes and a listed one shows as a mismatch; hours before the first paired session's final
+    in-session bar and after the last one's are not paired. Only counts come back, never a name."""
     out = Counter({"pairs": 0, "names_unchecked": 0, "events_met": 0, "events_checked": 0})
     unlisted = mismatched = 0
     by_name: dict[str, list[Mapping[str, Any]]] = {}
     for event in events:
+        if not event["ratio"] > 0:
+            raise ValueError("EVENT_RATIO_NOT_POSITIVE")
         by_name.setdefault(event["name"], []).append(event)
         series = prices.get(event["name"], {})
         before = [h for h in series if h <= event["hour"]]

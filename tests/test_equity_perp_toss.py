@@ -1315,6 +1315,19 @@ def test_nothing_is_bought_back_in_the_settle_hour():
     assert _total(out, "gross") == pytest.approx(0.0) and out["counts"]["unfilled"] == 1
 
 
+@pytest.mark.parametrize("settlement", ["count_next_fill", "count_first_bar"])
+def test_a_name_not_held_is_not_bought_in_the_settle_hour(settlement):
+    """The settlement is at the cash close, the last in-session point, so a fill can land there on a name not
+    yet held; buying it at the old basis would book the step."""
+    h = _split_hours()
+    out = ept.held_book([_row(1, {"A": 1.0})], offset=1, point_hours=h, hours=h,
+                        prices={"A": {h[2]: 800.0, h[3]: 100.0}}, trades_at={"A": dict.fromkeys(h, 1)}, funding={},
+                        funding_sign="long_pays_positive", bridge_name="SP", unit=0.001,
+                        listed={"A": datetime.date(2020, 1, 1)}, session_days=set(),
+                        events=[{"name": "A", "hour": h[2], "ratio": 8.0, "price": None}], settlement=settlement)
+    assert _total(out, "gross") == 0.0 and out["counts"]["unfilled"] == 1 and out["counts"]["settled"] == 0
+
+
 def test_a_bad_event_or_settlement_stops():
     h = _split_hours()
     base = dict(offset=1, point_hours=[h[0]], hours=h, prices={}, trades_at={}, funding={},
@@ -1419,3 +1432,5 @@ def test_an_event_listed_an_hour_off_stops(shift):
         "events_checked"] == 1
     with pytest.raises(ValueError, match="EVENT_PRICES_MISSING"):
         ept.price_steps(prices=prices, closes={}, sessions=[], events=[{**event, "hour": h[4]}])
+    with pytest.raises(ValueError, match="EVENT_RATIO_NOT_POSITIVE"):
+        ept.price_steps(prices=prices, closes={}, sessions=[], events=[{**event, "hour": h[2], "ratio": 0.0}])
