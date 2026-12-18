@@ -154,7 +154,8 @@ That is the preflight. When it prints `preflight: OK`, the run:
   the feed and its per-request gate check write nothing either (no write in either function).
 - It does not print a price, a per-symbol line or an exact small count to standard output.
 - It does not record the result here. After the run this repository gets the state words (ran or stopped, which
-  line, `next`) and the summary file's hash. The numbers stay in the handed file.
+  line, `next`) and nothing else. A completed run's summary-file hash goes into one file in the handoff folder,
+  never into this repository (the repository is public; loop record §369). The numbers stay in the handed file.
 
 ## Open, for later PRs
 
