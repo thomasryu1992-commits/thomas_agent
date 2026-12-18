@@ -919,6 +919,20 @@ def test_intraday_persistence_stays_inside_a_session():
     assert (out["value"], out["counted"]) == (-1.0, 1)                  # 03-02 11:00 is not paired with 03-03
 
 
+def test_intraday_persistence_keeps_the_names_floor_and_pairs_lag_points_ahead():
+    """§337.3: the same names floor as the session lags — a pair with one name too few is not counted — and a
+    lag of two pairs each point with the one two places later in the same session, never across the close."""
+    names = [f"N{k}" for k in range(ept.DOOR_MIN_NAMES)]
+    up = {n: k for k, n in enumerate(names)}
+    down = {n: -k for k, n in enumerate(names)}
+    thin = dict(list(up.items())[:-1])
+    day = [("2026-03-02", f"{h}:00") for h in (10, 11, 12)]
+    assert ept.intraday_persistence(day[:2], [up, thin], 1) == {"value": None, "counted": 0}
+    assert ept.intraday_persistence(day[:2], [up, up], 1) == {"value": 1.0, "counted": 1}
+    out = ept.intraday_persistence(day + [("2026-03-03", "10:00")], [up, up, down, up], 2)
+    assert (out["value"], out["counted"]) == (-1.0, 1)      # 10:00 → 12:00 only; 11:00 → next day is dropped
+
+
 def _thin_at_the_clock(panel, keep):
     """Five names at the 11:00 point of every session not in ``keep``: no new book is set there."""
     gaps = [dict(g) if clock != "11:00" or session in keep else dict(list(g.items())[:5])
