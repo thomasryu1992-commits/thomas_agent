@@ -1434,3 +1434,42 @@ def test_an_event_listed_an_hour_off_stops(shift):
         ept.price_steps(prices=prices, closes={}, sessions=[], events=[{**event, "hour": h[4]}])
     with pytest.raises(ValueError, match="EVENT_RATIO_NOT_POSITIVE"):
         ept.price_steps(prices=prices, closes={}, sessions=[], events=[{**event, "hour": h[2], "ratio": 0.0}])
+
+
+def test_a_cell_shows_its_value_only_at_both_floors():
+    """§357.4: a cell under the name floor or the session floor says FLOOR, whatever the value; at both floors
+    the value passes through unchanged, a None included."""
+    n, s = ept.CELL_MIN_NAMES, ept.CELL_MIN_SESSIONS
+    assert ept.floored(0.25, n, s) == 0.25
+    assert ept.floored(None, n, s) is None
+    assert ept.floored(0.25, n - 1, s) == "FLOOR"
+    assert ept.floored(0.25, n, s - 1) == "FLOOR"
+    assert ept.floored([1.0, 2.0], 0, 0) == "FLOOR"
+
+
+def test_quartiles_need_two_values_and_use_the_inclusive_method():
+    """Pins the draft's current form, not a registered line: no section of the loop record fixes the quantile
+    method, so a door PR that changes it changes this test with it."""
+    assert ept.quartiles([]) is None
+    assert ept.quartiles([3.0]) is None
+    assert ept.quartiles([1.0, 2.0, 3.0, 4.0, 5.0]) == [2.0, 3.0, 4.0]
+    assert ept.quartiles([5.0, 1.0]) == [2.0, 3.0, 4.0]
+
+
+def test_judged_reads_complete_months_but_draws_down_from_the_first_day():
+    """§352.4 · §353.1 (the numbers in the code's docstrings): the Sharpe and the percent are on complete months only, so a loss in the book's partial
+    first month leaves them alone; the drawdown runs from the first day and keeps it. A day's amount is halved
+    (the total of 2), and a day the book did not stand counts 0."""
+    d = datetime.date
+    daily = {d(2026, 1, 20): {"net": -0.2}, d(2026, 2, 10): {"net": 0.04},
+             d(2026, 3, 10): {"net": 0.02}, d(2026, 4, 10): {"net": 0.06}}
+    out = ept.judged(daily, d(2026, 1, 15), d(2026, 4, 30))
+    assert out["months"] == 3
+    assert out["sharpe"] == round(0.02 / 0.01 * math.sqrt(12), 3)
+    assert out["percent"] == 24.0
+    assert out["drawdown"] == pytest.approx(-0.1)
+    without_the_loss = ept.judged({k: v for k, v in daily.items() if k.month != 1}, d(2026, 1, 15), d(2026, 4, 30))
+    assert (without_the_loss["sharpe"], without_the_loss["percent"]) == (out["sharpe"], out["percent"])
+    assert without_the_loss["drawdown"] == 0.0
+    cut = ept.judged(daily, d(2026, 1, 15), d(2026, 4, 29))
+    assert cut["months"] == 2 and cut["percent"] == pytest.approx(0.03 * 100 / (2 / 12), abs=0.01)
