@@ -1516,3 +1516,18 @@ def test_the_midnight_hour_is_the_day_befores_and_the_year_numbers_keep_empty_mo
             {d(2026, 4, 1): 0.01, d(2026, 5, 1): 0.01}, d(2026, 4, 1), d(2026, 5, 31), flat)):
         record = basket_search.annual_sharpe({k: {"net": v} for k, v in series.items()}, start, end)
         assert record == (mine["sharpe"], mine["monthly"])
+
+
+def test_the_bundle_takes_dot_slash_names_stops_on_a_root_entry_and_on_an_oversized_member(monkeypatch):
+    """A ``./``-prefixed member is the expected file. A root ``.`` entry, which ``tar -C <dir> -cf - .`` writes
+    first, stops as an unexpected member: this pins the draft's current form, not a registered line (the bundle's
+    form is left to the registration, §375.2). A member over the size cap stops even when its hash matches."""
+    dotted = {f"./{ept.funding_file(s)}": b for s, b in FUND.items()}
+    assert ept.read_funding_bundle(_bundle(dotted), FUND_HASH) == FUND
+    with pytest.raises(ept.Stopped) as stop:
+        ept.read_funding_bundle(_bundle(dotted, directory="."), FUND_HASH)
+    assert (stop.value.name, stop.value.detail) == ("BUNDLE_UNEXPECTED_MEMBER", ".")
+    monkeypatch.setattr(ept, "FUNDING_FILE_MAX_BYTES", max(len(b) for b in FUND.values()) - 1)
+    with pytest.raises(ept.Stopped) as stop:
+        ept.read_funding_bundle(_bundle({ept.funding_file(s): b for s, b in FUND.items()}), FUND_HASH)
+    assert stop.value.name == "BUNDLE_MEMBER_TOO_LARGE"
