@@ -16,6 +16,7 @@ import json
 import math
 import os
 import subprocess
+import statistics
 import sys
 import tarfile
 import urllib.error
@@ -1487,3 +1488,31 @@ def test_judged_reads_complete_months_but_draws_down_from_the_first_day():
     assert without_the_loss["drawdown"] == 0.0
     cut = ept.judged(daily, d(2026, 1, 15), d(2026, 4, 29))
     assert cut["months"] == 2 and cut["percent"] == pytest.approx(0.03 * 100 / (2 / 12), abs=0.01)
+
+
+def test_the_midnight_hour_is_the_day_befores_and_the_year_numbers_keep_empty_months():
+    """`utc_day` puts the bar ending at 00:00 on the day before (§352.4, as the code's docstring numbers it).
+    `year_numbers` counts a complete month with no day as 0 and gives no Sharpe from one month or a flat line, as the
+    record's `basket_search.annual_sharpe` does. Through `judged` a month with no day cannot occur (`day_series`
+    fills every day); the direct call is what is pinned here."""
+    from scripts.research import basket_search
+    utc = datetime.timezone.utc
+    assert ept.utc_day(datetime.datetime(2026, 3, 3, 0, 0, tzinfo=utc)) == datetime.date(2026, 3, 2)
+    assert ept.utc_day(datetime.datetime(2026, 3, 3, 1, 0, tzinfo=utc)) == datetime.date(2026, 3, 3)
+    assert ept.utc_day(datetime.datetime(2026, 1, 1, 0, 0, tzinfo=utc)) == datetime.date(2025, 12, 31)
+    d = datetime.date
+    gap = ept.year_numbers({d(2026, 4, 10): 0.03, d(2026, 6, 10): 0.03}, ["2026-04", "2026-05", "2026-06"])
+    assert gap["monthly"] == [0.03, 0.0, 0.03] and gap["months"] == 3
+    assert gap["sharpe"] == round(0.02 / statistics.stdev([0.03, 0.0, 0.03]) * math.sqrt(12), 3)
+    assert gap["percent"] == pytest.approx(0.06 * 100 / (3 / 12))
+    one = ept.year_numbers({d(2026, 4, 10): 0.03, d(2026, 3, 31): 0.5}, ["2026-04"])
+    assert (one["sharpe"], one["monthly"]) == (None, [0.03])                 # a day outside the months is not read
+    flat = ept.year_numbers({d(2026, 4, 1): 0.01, d(2026, 5, 1): 0.01}, ["2026-04", "2026-05"])
+    assert flat["sharpe"] is None and flat["percent"] == pytest.approx(12.0)
+    assert ept.year_numbers({}, [])["percent"] is None
+    for series, start, end, mine in ((
+            {d(2026, 4, 10): 0.03, d(2026, 6, 10): 0.03}, d(2026, 4, 1), d(2026, 6, 30), gap), (
+            {d(2026, 4, 10): 0.03, d(2026, 3, 31): 0.5}, d(2026, 4, 1), d(2026, 4, 30), one), (
+            {d(2026, 4, 1): 0.01, d(2026, 5, 1): 0.01}, d(2026, 4, 1), d(2026, 5, 31), flat)):
+        record = basket_search.annual_sharpe({k: {"net": v} for k, v in series.items()}, start, end)
+        assert record == (mine["sharpe"], mine["monthly"])
