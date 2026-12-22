@@ -942,10 +942,10 @@ def _thin_at_the_clock(panel, keep):
 
 
 def test_the_band_floor_counts_sessions_where_a_book_was_set():
-    """90 sessions, a daily book: the first 20 settings wait for 20 cash returns, so 70 set a book."""
+    """90 sessions, a daily book: a book needs 20 cash returns from before its session, so 69 set one."""
     panel = _panel("daily")
     out = ept.door(**{**panel, "band_floor_sessions": 80})
-    assert out["turnover"]["ratio"] == "UNCOUNTABLE" and out["turnover"]["settings"] < 80
+    assert out["turnover"]["ratio"] == "UNCOUNTABLE" and out["turnover"]["settings"] == 69
     assert "STOP_DOOR_DAYS" in out["stops"] and "size" in out                # the other cells still show
 
 
@@ -1572,3 +1572,116 @@ def test_the_reading_refuses_when_no_book_was_ever_set():
     args = _reading()
     thin = [dict(list(g.items())[:ept.DOOR_MIN_NAMES - 1]) for g in args["gaps"]]
     assert ept.read_returns(**{**args, "gaps": thin}) == {"refused": ["NO_BOOK"]}
+
+
+def _settled_book(second=None, trades=(1, 1, 1, 0, 1, 1), absent=()):
+    """A, bought at 13:00 at 800 and settled 8-for-1 at 14:00, "count_first_bar"; ``second`` is a target whose
+    fill is the settle hour itself. ``trades`` are A's trades at 12:00-17:00, ``absent`` the hours with no bar."""
+    h = [_hour_end("2026-03-02", k) for k in range(12, 18)]
+    prices = dict(zip(h, (800.0, 800.0, 800.0, 100.0, 110.0, 121.0)))
+    return ept.held_book([_row(0, {"A": 1.0})] + ([_row(1, second)] if second is not None else []),
+                         offset=1, point_hours=h, hours=h,
+                         prices={"A": {k: v for k, v in prices.items() if k not in [h[i] for i in absent]}},
+                         trades_at={"A": dict(zip(h, trades))}, funding={}, funding_sign="long_pays_positive",
+                         bridge_name="SP", unit=0.001, listed={"A": datetime.date(2020, 1, 1)}, session_days=set(),
+                         events=[{"name": "A", "hour": h[2], "ratio": 8.0, "price": None}],
+                         settlement="count_first_bar")
+
+
+def test_the_buy_back_waits_for_a_bar_with_a_trade_and_skips_a_name_the_fill_dropped():
+    """§386.3 가2: an hour with no trade, or with no bar, is passed over and the next one with a trade is the
+    buy-back. A name the settle hour's own fill leaves out is not bought back."""
+    first = _settled_book(trades=(1, 1, 1, 1, 1, 1))
+    assert _total(first, "gross") == pytest.approx(0.21) and first["counts"]["reentered"] == 1      # bought at 100
+    for waited in (_settled_book(), _settled_book(trades=(1,) * 6, absent=(3,))):
+        assert _total(waited, "gross") == pytest.approx(0.1) and waited["counts"]["reentered"] == 1  # bought at 110
+        assert _total(waited, "cost") == pytest.approx(0.002)
+    dropped = _settled_book(second={}, trades=(1,) * 6)
+    assert (dropped["counts"]["settled"], dropped["counts"]["reentered"]) == (1, 0)
+    assert _total(dropped, "gross") == pytest.approx(0.0) and _total(dropped, "cost") == pytest.approx(0.001)
+
+
+def test_a_name_whose_closes_make_no_pair_is_counted_as_unchecked():
+    sessions = ["2026-03-02", "2026-03-03"]
+    ends = [ept.hour_ends(s)[-1] for s in sessions]
+    both = {ends[0]: 100.0, ends[1]: 101.0}
+    out = ept.price_steps(prices={"PAIRED": both, "ONE_CLOSE": both, "NO_CLOSE": both},
+                          closes={"PAIRED": dict(zip(sessions, (50.0, 50.5))), "ONE_CLOSE": {sessions[0]: 50.0}},
+                          sessions=sessions, events=[])
+    assert (out["pairs"], out["names_unchecked"]) == (1, 2)
+    assert ept.capped({}, 0.4) == {}
+
+
+# -- the equal side of the lines the record fixed: which way a value standing exactly on a line falls ---------
+def test_the_period_rule_on_its_lines():
+    """§337.3: step 1 is ``p1 < 0.5``; steps 2 and 3 are ``≥ 0.5``."""
+    half = ept.PERSISTENCE_LINE
+    assert ept.period_rule(half, 0.0, 0.0) == "DAILY"                                    # 0.5 itself is not below
+    assert ept.period_rule(math.nextafter(half, 0), 0.0, 0.0) == "STOP_P1"
+    assert ept.period_rule(half, half, half * half) == "STOP_STANDING"
+    assert ept.period_rule(half, half * half, 0.0) == "WEEKLY"
+
+
+def test_eight_names_set_a_book_and_no_spread_leaves_the_scale_at_one():
+    names = [f"N{k}" for k in range(ept.DOOR_MIN_NAMES)]                                 # §339.1: eight or more
+    gaps, flat = {n: k / 1000 for k, n in enumerate(names)}, dict.fromkeys(names, 0.02)
+    assert len(ept.side_weights(gaps, flat, dict.fromkeys(names, 1.0), middle_name="out")) == len(names)
+    assert ept.side_weights({n: gaps[n] for n in names[1:]}, flat, dict.fromkeys(names, 1.0), middle_name="out") is None
+    assert ept.scale(0.0, 0.3, sigma_missing="hold") == 1.0
+
+
+def test_a_spread_equal_to_the_gap_line_is_not_over_it_and_fifteen_sessions_fill_a_month(monkeypatch):
+    """§350.4 counts the points whose spread goes over the line; §357.4 shows a cell from fifteen sessions."""
+    names = [f"N{k}" for k in range(ept.DOOR_MIN_NAMES)]
+    gaps = {n: k / 1000 for k, n in enumerate(names)}
+    book = {n: (-0.25 if k >= 4 else 0.25) for k, n in enumerate(names)}
+    points = [(f"2026-03-{d:02d}", c) for d in range(1, ept.CELL_MIN_SESSIONS + 1) for c in ("10:00", "11:00")]
+    spread = ept.gap_spread(book, gaps)
+    monkeypatch.setattr(ept, "GAP_LINE", spread)
+    on = ept.gap_line(points, [gaps] * len(points), lambda i: book)
+    assert (on["share"], on["share_on_own_point"], on["by_month"]) == (0.0, 0.0, {"2026-03": 0.0})
+    assert ept.gap_line(points[2:], [gaps] * (len(points) - 2), lambda i: book)["by_month"] == {"2026-03": "FLOOR"}
+    monkeypatch.setattr(ept, "GAP_LINE", math.nextafter(spread, 0))
+    over = ept.gap_line(points, [gaps] * len(points), lambda i: book)
+    assert (over["share"], over["share_on_own_point"], over["by_month"]) == (1.0, 1.0, {"2026-03": 1.0})
+
+
+def test_the_door_reads_from_sixty_sessions_and_the_band_includes_its_ends(monkeypatch):
+    """§357.4: sixty sessions or more, counted line by line. The gap line is the short one: a book needs twenty cash
+    returns first, so it stands on 21 sessions fewer than the panel has and the door reads from 81. The turnover
+    band stops outside 0.8-1.25 (§354.4), so a ratio on an end passes."""
+    assert ept.door(**_panel("daily", sessions_n=80)) == {
+        "stops": ["STOP_DOOR_DAYS"], "sessions": {"p1": 79, "p5": 75, "p20": 60, "gap_line": 59}}
+    out = ept.door(**_panel("daily", sessions_n=81))
+    assert out["gap_line"]["sessions"] == 60 and out["stops"] == []
+    panel = _panel("daily")
+    base = ept.door(**panel)["turnover"]
+    assert ept.door(**{**panel, "band_floor_sessions": base["settings"]})["turnover"] == base
+    monkeypatch.setattr(ept, "TURNOVER_BAND", (base["ratio"], base["ratio"]))
+    assert ept.door(**panel)["stops"] == []
+    for n, shown in ((ept.CELL_MIN_NAMES, True), (ept.CELL_MIN_NAMES - 1, False)):
+        few = [{s: row[s] for s in sorted(row)[:n]} for row in panel["premium"]]
+        assert (ept.door(**{**panel, "premium": few})["premium"] != "FLOOR") is shown
+
+
+def test_an_event_on_a_session_end_belongs_to_the_next_pair_only():
+    """The settle hour's price is still on the old basis (§386.4), so an event at the hour that closes one pair
+    and opens the next is met once, in the next."""
+    sessions = ["2026-03-02", "2026-03-03", "2026-03-04"]
+    ends = [ept.hour_ends(s)[-1] for s in sessions]
+    out = ept.price_steps(prices={"A": dict(zip(ends, (800.0, 800.0, 100.0)))},
+                          closes={"A": dict.fromkeys(sessions, 100.0)}, sessions=sessions,
+                          events=[{"name": "A", "hour": ends[1], "ratio": 8.0, "price": None}])
+    assert (out["pairs"], out["events_met"]) == (2, 1)
+
+
+def test_the_ninetieth_day_after_listing_is_old():
+    """The record says "within 90 days" (§335.1) and not which side day 90 falls on: this pins the draft's form."""
+    h = [_hour_end("2026-03-02", k) for k in (14, 15, 16)]
+    for age, bucket in ((ept.LISTING_AGE_DAYS - 1, "young"), (ept.LISTING_AGE_DAYS, "old")):
+        out = ept.held_book([_row(0, {"A": 1.0})], offset=1, point_hours=h, hours=h,
+                            prices={"A": {h[1]: 100.0, h[2]: 110.0}}, trades_at={"A": {h[1]: 1}}, funding={},
+                            funding_sign="long_pays_positive", bridge_name="SP", unit=0.0,
+                            listed={"A": datetime.date(2026, 3, 2) - datetime.timedelta(days=age)},
+                            session_days=set(), events=[], settlement="count_next_fill")
+        assert out["ages_raw"][bucket] == pytest.approx(0.1)
