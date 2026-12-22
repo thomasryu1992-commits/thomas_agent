@@ -1531,3 +1531,44 @@ def test_the_bundle_takes_dot_slash_names_stops_on_a_root_entry_and_on_an_oversi
     with pytest.raises(ept.Stopped) as stop:
         ept.read_funding_bundle(_bundle({ept.funding_file(s): b for s, b in FUND.items()}), FUND_HASH)
     assert stop.value.name == "BUNDLE_MEMBER_TOO_LARGE"
+
+
+def test_a_name_leaves_the_book_whole_when_a_later_fill_drops_it():
+    """A fill whose target leaves a held name out sells all of it at that fill's price, and nothing after it is
+    the book's (`held_book`, §352.4)."""
+    h = [_hour_end("2026-03-02", k) for k in (14, 15, 16, 17)]
+    base = dict(offset=1, point_hours=h, hours=h, bridge_name="SP", unit=0.0, listed={"S": datetime.date(2020, 1, 1)},
+                session_days=set(), events=[], settlement="count_next_fill", funding={}, funding_sign="long_pays_positive",
+                prices={"S": {h[1]: 100.0, h[2]: 110.0, h[3]: 121.0}}, trades_at={"S": {h[1]: 1, h[2]: 1, h[3]: 1}})
+    kept = ept.held_book([_row(0, {"S": 1.0})], **base)
+    left = ept.held_book([_row(0, {"S": 1.0}), _row(1, {})], **base)
+    day = datetime.date(2026, 3, 2)
+    assert kept["daily"][day]["gross"] == pytest.approx(0.21)               # 100 → 121 held through
+    assert left["daily"][day]["gross"] == pytest.approx(0.10)               # sold at 110; the step to 121 is not its
+    priced = ept.held_book([_row(0, {"S": 1.0}), _row(1, {})], **{**base, "unit": 0.001})
+    assert priced["daily"][day]["cost"] == pytest.approx(0.001 + 0.0011)    # in at 1, out at what it grew to (1.1)
+
+
+def test_the_door_stops_on_the_gap_line_and_a_flat_pair_is_not_counted():
+    """Gaps shrunk by one factor keep every rank, so the period rule reads as before, and the spread falls under
+    the line: the door stops on its gap line (§350.4). A pair whose gaps are all equal has no rank correlation and
+    is counted as flat, not as a value (§337.3)."""
+    panel = _panel("daily")
+    shrunk = {**panel, "gaps": [{n: v * 0.05 for n, v in g.items()} for g in panel["gaps"]]}
+    before, out = ept.door(**panel), ept.door(**shrunk)
+    assert before["stops"] == [] and out["period"] == before["period"] == "DAILY"
+    assert out["stops"] == ["STOP_GAP_LINE"] and out["gap_line"]["stop"] is True
+    names = [f"N{k}" for k in range(ept.DOOR_MIN_NAMES)]
+    even = dict.fromkeys(names, 0.001)
+    ranked = {n: k / 1000 for k, n in enumerate(names)}
+    points = [("2026-03-02", "11:00"), ("2026-03-03", "11:00"), ("2026-03-04", "11:00")]
+    out = ept.persistence(points, [even, even, ranked], ["2026-03-02", "2026-03-03", "2026-03-04"], 1)
+    assert (out["flat"], out["counted"], out["value"]) == (2, 0, None)
+
+
+def test_the_reading_refuses_when_no_book_was_ever_set():
+    """Gaps with fewer names than the door's floor never set a book, so there is no fill, no first day and nothing
+    to judge. (A set book whose fills find no trade still has a first day: the reading starts at the fill hour.)"""
+    args = _reading()
+    thin = [dict(list(g.items())[:ept.DOOR_MIN_NAMES - 1]) for g in args["gaps"]]
+    assert ept.read_returns(**{**args, "gaps": thin}) == {"refused": ["NO_BOOK"]}
