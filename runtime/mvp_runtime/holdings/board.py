@@ -133,7 +133,9 @@ def render_view(view: dict[str, Any], *, stamp_line: str) -> list[str]:
         if "events" in flows:
             lines.append(f"{'cash flows':12}: shadow - {flows.get('external_flows', 0)} external, "
                          f"{flows.get('internal_transfers', 0)} internal, {flows.get('held', 0)} held, "
-                         f"{flows.get('toss_residuals', 0)} toss residual(s); no verdict uses them")
+                         f"{flows.get('toss_residuals', 0)} toss residual(s); "
+                         + ("deposits and withdrawals move the units" if (view.get("unit_shadow") or {}).get("authority")
+                            else "no verdict uses them"))
             ready = flows.get("readiness")
             if isinstance(ready, dict):
                 lines.append("--- H6 readiness ---")
@@ -157,7 +159,8 @@ def render_view(view: dict[str, Any], *, stamp_line: str) -> list[str]:
 
 
 def render_unit_shadow(shadow: dict[str, Any]) -> str:
-    """H6b-shadow (Thomas 2026-10-28): NAV per unit beside the drawdown above. No amount; nothing judges by it."""
+    """H6b-shadow (Thomas 2026-10-28): NAV per unit beside the drawdown above. No amount. Nothing judges by it
+    until H6c's switch; after it this path is the verdict's."""
     label, state = f"{'unit shadow (H6b)':24}", shadow.get("state")
     if state == "waiting_ready":
         return f"{label} waiting for H6b_shadow_ready"
@@ -169,7 +172,8 @@ def render_unit_shadow(shadow: dict[str, Any]) -> str:
     return (f"{label} NAV/unit {shadow['nav_per_unit']:.2f}, {shadow.get('drawdown_pct', 0.0):+.1f}% from unit peak "
             f"{shadow.get('peak_nav_per_unit', 0.0):.2f}; {shadow.get('days', 0)} days since {shadow.get('started_at')}, "
             f"deposits {applied.get('deposit', 0)} / withdrawals {applied.get('withdrawal', 0)}{held}; "
-            f"H6c askable: {'yes' if shadow.get('h6c_askable') else 'no'} (display only)")
+            + ("the drawdown is judged by this (H6c)" if shadow.get("authority")
+               else f"H6c askable: {'yes' if shadow.get('h6c_askable') else 'no'} (display only)"))
 
 
 def render_combined(block: dict[str, Any]) -> list[str]:
@@ -179,15 +183,29 @@ def render_combined(block: dict[str, Any]) -> list[str]:
         crypto = f"n/a ({block.get('crypto_status')})"
     elif "crypto_futures_krw" not in block:
         crypto = "read"          # the stored snapshot carries no per-venue amount (H3)
-    state = block.get("drawdown_state")
-    drawdown = block.get("drawdown_pct")
     limit = block.get("drawdown_limit_pct")
-    if state == "unknown":
-        dd = "unknown (a part is missing or stale; peak untouched)"
-    elif state == "initialized":
-        dd = "peak initialized; no verdict yet"
+
+    def verdict(state: Any, drawdown: Any) -> str:
+        if state == "unknown":
+            return "unknown (a part is missing or stale; peak untouched)"
+        if state == "initialized":
+            return "peak initialized; no verdict yet"
+        return f"{drawdown:+.1f}% (limit {limit:.0f}%){'  !! BREACHED (alert only)' if state == 'breached' else ''}"
+
+    state, by_unit = block.get("drawdown_state"), block.get("drawdown_basis") == "unit"
+    if by_unit:        # H6c (Thomas 2026-12-23): the unit verdict, and the raw figure beside it for display (HQ4)
+        dd = {"held": "withheld (the unit path is held; see the unit shadow line)",
+              "unknown": "unknown (no unit verdict this fire)"}.get(state) \
+            or f"{verdict(state, block.get('drawdown_pct'))} by NAV/unit, deposits and withdrawals excluded"
+        raw_state, raw_pct = block.get("raw_drawdown_state"), block.get("raw_drawdown_pct")
+        raw = f"{raw_pct:+.1f}%" if isinstance(raw_pct, (int, float)) else str(raw_state)
+        verdict_lines = [f"{'drawdown':12}: {dd}",
+                         f"{'raw NAV drawdown':12}: {raw} from the peak above (display only; moves with deposits/withdrawals)",
+                         f"{'note':12}: USDT counted as 1 USD at the Toss mid-rate"]
     else:
-        dd = f"{drawdown:+.1f}% (limit {limit:.0f}%){'  !! BREACHED (alert only)' if state == 'breached' else ''}"
+        verdict_lines = [
+            f"{'drawdown':12}: {verdict(state, block.get('drawdown_pct'))}",
+            f"{'note':12}: USDT counted as 1 USD at the Toss mid-rate; deposits/withdrawals read as drawdown"]
     wallet = []
     status = block.get("crypto_wallet_status")
     if status and status != "not_configured" and "crypto_spot_krw" in block:
@@ -203,8 +221,7 @@ def render_combined(block: dict[str, Any]) -> list[str]:
         *wallet,
         *render_nav(block),
         f"{'peak':12}: {krw(block.get('peak_total_krw'))}" + (f" ({block.get('peak_at')})" if block.get("peak_at") else ""),
-        f"{'drawdown':12}: {dd}",
-        f"{'note':12}: USDT counted as 1 USD at the Toss mid-rate; deposits/withdrawals read as drawdown",
+        *verdict_lines,
     ]
 
 

@@ -78,6 +78,7 @@ EVENT_INVALID = "HOLDINGS_CASH_FLOW_EVENT_INVALID"
 MALFORMED_SOURCE_EVENT = "MALFORMED_SOURCE_EVENT"
 
 ACCOUNTING_MODE = "shadow"
+UNIT_MODE = "unit_authority"          # the unit lines' own mode (H6c)
 ACCOUNTING_METHOD = "hourly_approximation_v1"
 START_LOOKBACK_MS = 7 * 86_400_000   # the first read reaches back 7 days (Thomas 2026-10-08)
 OVERLAP_MS = 86_400_000              # every later read re-reads the last day
@@ -137,6 +138,11 @@ EVENT_LEDGER_ADOPTED = "ledger_adopted"
 # checked against its windows and the transaction list, carried into the current epoch once at Thomas's terminal.
 EVENT_TOSS_CARRIED = "toss_evidence_carried"
 CARRY_REFUSED = "TOSS_CARRY_REFUSED"
+# H6c (H6C_UNIT_AUTHORITY_V0.1.md, Thomas 2026-12-23): Thomas's switch, once, and one line per external flow the
+# unit path applies after it — the issue or burn as first applied. ``unit_authority`` builds both.
+EVENT_UNIT_AUTHORITY = "unit_authority_set"
+EVENT_UNITS_CHANGED = "units_changed"
+UNIT_EVENTS = (EVENT_UNIT_AUTHORITY, EVENT_UNITS_CHANGED)
 ADOPT_REFUSED = "HOLDINGS_CASH_FLOW_ADOPT_REFUSED"
 NO_CUTOVER = "NO_CUTOVER"
 CUTOVER_REFUSED = "HOLDINGS_CASH_FLOW_CUTOVER_REFUSED"
@@ -189,6 +195,9 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
                          "transaction", "requested_by", "reason", "timestamp"),
     EVENT_LEDGER_ADOPTED: ("adopted", "replaced_checkpoint", "detector", "told_keys_dropped", "requested_by",
                            "reason", "timestamp"),
+    EVENT_UNIT_AUTHORITY: ("scope_version", "started_at", "as_of", "units", "nav_per_unit", "peak_nav_per_unit",
+                           "peak_at", "requested_by", "timestamp"),
+    EVENT_UNITS_CHANGED: ("flow_key", "kind", "landed_at", "units_delta", "units_after"),
 }
 ALLOWED_VALUES: dict[str, dict[str, frozenset]] = {
     EVENT_RESOLVED: {"kind": ALL_KINDS, "review_status": frozenset({"CLOSED"}),
@@ -197,6 +206,7 @@ ALLOWED_VALUES: dict[str, dict[str, frozenset]] = {
     EVENT_TOSS_AMENDED: {"kind": frozenset({"late_fill", "settlement_revised", "identity_unstable"})},
     EVENT_TOSS_SKIPPED: {"reason": frozenset({SKIP_SNAPSHOT_UNUSABLE, SKIP_CASH_POINT_BEHIND})},
     EVENT_FLOW_SKIPPED: {"reason": frozenset({SKIP_BEYOND_DEPTH})},
+    EVENT_UNITS_CHANGED: {"kind": frozenset({"deposit", "withdrawal"})},
     EVENT_LEDGER_ADOPTED: {"detector": frozenset({"checkpoint_ledger_shorter", "checkpoint_ledger_replaced",
                                                   "checkpoint_malformed", "told_exception_missing",
                                                   "detection_marker"})},
@@ -585,6 +595,19 @@ def _commit(state_dir: Path, *, now: str,
             patch(state, after)
         _save_state(state_dir, state)
     return written
+
+
+def commit_unit_lines(state_dir: Path, *, now: str,
+                      build: Callable[[list[dict[str, Any]]], list[Mapping[str, Any]]]) -> list[dict[str, Any]]:
+    """The unit authority's one way into the ledger (H6c): ``build`` sees the verified ledger under both locks and
+    may raise to refuse; only :data:`UNIT_EVENTS` lines pass. A ledger the checkpoint refuses takes none."""
+    def rows(existing: list[dict[str, Any]], _state: dict[str, Any]) -> list[Mapping[str, Any]]:
+        lines = [{"accounting_mode": UNIT_MODE, "source": "ledger", **line} for line in build(existing)]
+        if any(line.get("event") not in UNIT_EVENTS for line in lines):
+            raise ToolError(EVENT_INVALID, "only unit-authority lines are written here")
+        return lines
+
+    return [r for r in _commit(state_dir, now=now, rows=rows) if r.get("event") in UNIT_EVENTS]
 
 
 # --- C7 PR-C: the operator's adoption (C7 §7, D3) -----------------------------------------------------------

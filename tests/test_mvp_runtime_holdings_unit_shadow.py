@@ -229,7 +229,8 @@ def test_a_point_is_one_chained_line_of_strings_and_a_tamper_breaks_the_shadow(t
 
 
 def test_no_door_reads_the_point_log():
-    allowed = {ROOT / "runtime" / "mvp_runtime" / "holdings" / n for n in ("unit_shadow.py", "store.py")}
+    allowed = {ROOT / "runtime" / "mvp_runtime" / "holdings" / n for n in ("unit_shadow.py", "store.py",
+                                                                                  "unit_authority.py")}     # H6c: not a door
     offenders = []
     for path in [*(ROOT / "runtime").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")]:
         if path in allowed:

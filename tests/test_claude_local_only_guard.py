@@ -252,6 +252,8 @@ TERMINAL_ONLY = ("--full", "--local", "--unclassified", "--classify binance:X=co
                  "--rebalance", "--approve-candidates bonds=toss:domestic:X",
                  # RB3 (2026-11-03): a tax-kind override names an instrument.
                  "--tax-kind toss:domestic:X=tax_free",
+                 # H6c (2026-12-23): the one-way switch of the drawdown's authority; it prints NAV per unit.
+                 "--unit-authority",
                  # G6-buy (2026-10-26): approving a buy scenario spends money; its status names amounts.
                  "--autoinvest-approve 069500=1 --max-krw 100000", "--autoinvest-status",
                  # G6-sell (2026-11-11): approving a sell scenario sells holdings; its status names amounts.

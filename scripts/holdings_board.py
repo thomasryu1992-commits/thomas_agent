@@ -18,6 +18,7 @@
     python -m scripts.holdings_board --autoinvest-status            # the approved scenario and its journal
     python -m scripts.holdings_board --autosell-approve             # G6-sell: show this month's sell draft, approve on y
     python -m scripts.holdings_board --autosell-status              # the approved sell scenario and its journal
+    python -m scripts.holdings_board --unit-authority               # H6c: judge the drawdown by NAV/unit, once, Thomas
     python -m scripts.holdings_board --resolve KEY --kind deposit --by thomas --reason "..."   # terminal only
     python -m scripts.holdings_board --semantics-epoch --change-ref "#1203" --by thomas --reason "..."
     python -m scripts.holdings_board --carry-evidence --by thomas --reason "..."   # once per epoch, terminal only
@@ -68,7 +69,15 @@ combined total's peak and the drawdown alert's told state; the
 next complete ``holdings_refresh`` fire starts a new peak. The drawdown metric cannot tell a withdrawal
 from a loss, so this is the answer after any deposit or withdrawal. It writes governed state, so it runs
 in the lane as the service user (``docker exec -u 10001 thomas-scheduler-maint python -m
-scripts.holdings_board --reset-peak``) and refuses a host-side root run.
+scripts.holdings_board --reset-peak``) and refuses a host-side root run. After ``--unit-authority`` it acts on
+the NAV-per-unit peak instead, a deposit or withdrawal no longer needs it, and ``--reason`` is one of
+``data_repair``, ``ledger_recovery``, ``scope_migration`` or ``operator_correction`` (H6c HQ6).
+
+**``--unit-authority``** (H6c, Thomas 2026-12-23, ``docs/proposals/H6C_UNIT_AUTHORITY_V0.1.md``) makes the NAV per
+unit the drawdown's authority, once: it prints the unit path it would take over, asks for ``unitized-v1`` typed
+back, and writes one ``unit_authority_set`` line. Refused unless the shadow is ``h6c_askable`` at that moment,
+and refused when it is already set. No command takes it back. Interactive terminal, the service user
+(``docker exec -it -u 10001 thomas-scheduler-maint ...``).
 
 **``--flows`` / ``--resolve`` / ``--semantics-epoch``** (H6d-min, Thomas 2026-10-09). ``--flows`` lists the
 H6 exceptions — key, category, phase, review state and the kinds each may be closed as; no amount. A KRW
@@ -112,7 +121,7 @@ wrong for it; ``ID=`` returns it to the table. It writes the host-local classifi
 version once, as the service user. The id is a holding: Thomas's, on his terminal.
 
 Claude does not run the live read, ``--local``, ``--unclassified``, ``--classify``, ``--unclassify``, ``--tax-kind``,
-``--flows``, ``--resolve``, ``--semantics-epoch``, ``--toss-continuity`` or ``--adopt-ledger`` (their output or input names holdings
+``--flows``, ``--resolve``, ``--semantics-epoch``, ``--toss-continuity``, ``--adopt-ledger`` or ``--unit-authority`` (their output or input names holdings
 or reads the local ledger, and would reach a model provider), and does not handle the keys.
 """
 
@@ -130,7 +139,7 @@ if str(ROOT) not in sys.path:
 from runtime.mvp_runtime import timeutil  # noqa: E402
 from runtime.mvp_runtime.cli_common import EXIT_BLOCKED, EXIT_OK, force_utf8_io  # noqa: E402
 from runtime.mvp_runtime.errors import MvpRuntimeError, ToolError  # noqa: E402
-from runtime.mvp_runtime.holdings import classification, combined  # noqa: E402
+from runtime.mvp_runtime.holdings import classification, combined, unit_authority  # noqa: E402
 from runtime.mvp_runtime.holdings.board import render_full  # noqa: E402
 from runtime.mvp_runtime.holdings.store import (  # noqa: E402
     load_holdings_view, load_local_view, load_rebalance, state_dir,
@@ -186,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="the approved sell scenario and its order journal (G6-sell; terminal only)")
     mode.add_argument("--adopt-ledger", action="store_true",
                       help="adopt a ledger the checkpoint refuses, in two runs (C7 PR-C; Thomas, terminal only)")
+    mode.add_argument("--unit-authority", action="store_true",
+                      help="judge the drawdown by NAV per unit from now on, once (H6c; Thomas, terminal only)")
     parser.add_argument("--confirm", help="the 8 characters the first --adopt-ledger run printed (step two)")
     parser.add_argument("--force", action="store_true", help="plan even with no class outside its band (--rebalance)")
     parser.add_argument("--max-krw", type=int, default=None, help="the scenario's KRW cap (--autoinvest-approve)")
@@ -193,7 +204,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--change-ref", help="the merged reconciliation change, #<PR> or a commit (--semantics-epoch)")
     parser.add_argument("--migrate", action="store_true", help="move an existing cutover (--cash-flow-cutover)")
     parser.add_argument("--shadow-started", metavar="AT", help="when the shadow ledger first ran (recorded once)")
-    parser.add_argument("--reason", help="why the peak is reset (--reset-peak; required, logged)")
+    parser.add_argument("--reason", help="why the peak is reset (--reset-peak; required, logged; after "
+                                         f"--unit-authority one of {', '.join(unit_authority.RESET_REASONS)})")
     parser.add_argument("--by", help="who asks (logged; --reset-peak and --cash-flow-cutover default to thomas, "
                                      "--resolve and --semantics-epoch require it)")
     parser.add_argument("--timeout", type=int, default=10, help="seconds per request (--full)")
@@ -249,6 +261,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.adopt_ledger:
         return _adopt_ledger(args)
 
+    if args.unit_authority:
+        return _unit_authority(args)
+
     if args.reset_peak:
         try:
             assert_not_foreign_root_run()
@@ -256,6 +271,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"refused ({exc.reason_code}): {exc}")
             return EXIT_BLOCKED
         try:
+            if unit_authority.standing(state_dir()) != unit_authority.OFF:
+                unit_authority.reset_peak(state_dir(), reason=args.reason or "", requested_by=args.by or "thomas")
+                print("reset: the NAV-per-unit peak — the next complete holdings_refresh fire starts a new one")
+                return EXIT_OK
             removed = combined.reset_peak(state_dir(), reason=args.reason or "", requested_by=args.by or "thomas")
         except MvpRuntimeError as exc:
             print(f"refused ({exc.reason_code}): {exc}")
@@ -425,6 +444,29 @@ def _approve_sell_proposal() -> dict | None:
         print("not approved (type y with the keyboard in English input)")
         return None
     return approve_autosell(now=timeutil.utc_now_iso())
+
+
+def _unit_authority(args: argparse.Namespace) -> int:
+    """H6c HQ3: show the unit path the switch takes over, and write the switch on the typed confirmation."""
+    if not _interactive():
+        print("refused: the switch is written at an interactive terminal (docker exec -it)")
+        return EXIT_BLOCKED
+    try:
+        assert_not_foreign_root_run()
+        block = unit_authority.preview(state_dir())
+        applied = block["flows_applied"]
+        print(f"unit path   : NAV/unit {block['nav_per_unit']:.2f}, {block['drawdown_pct']:+.1f}% from its peak "
+              f"{block['peak_nav_per_unit']:.2f}; {block['days']} days since {block['started_at']}, last point "
+              f"{block['as_of']}, deposits {applied['deposit']} / withdrawals {applied['withdrawal']}")
+        print("after this  : the drawdown verdict and the alert come from NAV/unit; no command takes it back")
+        row = unit_authority.set_authority(
+            state_dir(), requested_by=args.by or "thomas", interactive=True,
+            confirm=_answer(f"type {unit_authority.SCOPE_VERSION} to switch: "))
+    except MvpRuntimeError as exc:
+        print(f"refused ({exc.reason_code}): {exc}")
+        return EXIT_BLOCKED
+    print(f"unit authority: set ({row['scope_version']}); the next holdings_refresh fire judges by NAV/unit")
+    return EXIT_OK
 
 
 def _answer(prompt: str) -> str:

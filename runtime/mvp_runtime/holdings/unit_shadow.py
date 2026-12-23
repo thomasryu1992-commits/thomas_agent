@@ -1,9 +1,10 @@
-"""H6b-shadow: unitized NAV beside the drawdown — computed and shown, never judged by.
+"""H6b-shadow: unitized NAV beside the drawdown — computed here, judged by only after H6c's switch.
 
 Thomas 2026-10-28 (``docs/proposals/H6B_UNIT_SHADOW_V0.1.md``, S1–S5 all A), on the units of
 ``PORTFOLIO_CASH_FLOW_LEDGER_V0.1.md`` §4: a deposit issues units and a withdrawal burns them, so the NAV per
 unit moves with the market and not with money in or out. The drawdown the board judges (``combined``), the
-peak file, ``--reset-peak`` and every alert are untouched (D-H6-9).
+peak file, ``--reset-peak`` and every alert are untouched (D-H6-9) — until Thomas's switch line stands in the
+ledger; from then on ``unit_authority`` judges by this path (H6C_UNIT_AUTHORITY, Thomas 2026-12-23).
 
 **Points.** Each fire whose portfolio NAV is complete appends one line to ``holdings_nav_points.jsonl``
 (:data:`FILENAME`): the NAV, the USD/KRW rate and the USDT price of each priced wallet asset that fire used,
@@ -11,8 +12,8 @@ and whether H6 was ready. Hash-chained (``chained_log``), local only: the lines 
 reads this file (a test pins it, as for the baseline log).
 
 **The path is recomputed every fire** (S4) from the points and the cash-flow ledger, so a flow Thomas
-confirms later lands at its own point on the next fire, and nothing about units is ever written to the
-ledger: ``units_changed`` lines begin with H6c, when the units become the authority.
+confirms later lands at its own point on the next fire, and this module writes nothing about units to the
+ledger: ``units_changed`` lines begin with H6c (``unit_authority``), when the units become the authority.
 
 - **Start (S1):** the first point at which H6 was ready, at NAV/unit = 100 (D-H6-4).
 - **What moves units (S2):** an external deposit or withdrawal only. On Binance, a post-cutover flow that is
@@ -147,12 +148,25 @@ def value_krw(flow: Mapping[str, Any], point: Mapping[str, Any]) -> float | None
 
 def replay(points: list[Mapping[str, Any]], rows: list[Mapping[str, Any]]) -> dict[str, Any]:
     """The unit path from the first ready point through the last point it can pass. Pure."""
+    return walk(points, rows)[0]
+
+
+def walk(points: list[Mapping[str, Any]], rows: list[Mapping[str, Any]], *,
+         resets_ms: tuple[int, ...] = ()) -> tuple[dict[str, Any], dict[str, Any]]:
+    """:func:`replay`'s block, and beside it what the block never carries because the block is disclosed:
+    ``units`` at the last point, ``trail`` (per point: ``at_ms``, ``at``, ``nav_per_unit``, ``drawdown_pct``),
+    ``applied`` (per flow: ``key``, ``kind``, ``at_ms``, ``at``, ``units_delta``, ``units_after``) and
+    ``resets_landed`` (per reset: ``reset_ms``, ``at``, ``nav_per_unit``).
+
+    ``resets_ms`` (H6c HQ6): the peak is computed, not stored, so a reset is a time in the path — the peak starts
+    again at the first point after it. None are passed before the switch."""
+    detail: dict[str, Any] = {"units": None, "trail": [], "applied": [], "resets_landed": []}
     out: dict[str, Any] = {"state": STATE_WAITING, "method": cash_flows.ACCOUNTING_METHOD,
                            "flows_applied": {kind: 0 for kind in UNIT_KINDS}, "held": 0, "held_reason": None,
                            "h6c_askable": False}
     start = next((i for i, p in enumerate(points) if p.get("h6_ready") is True), None)
     if start is None:
-        return out
+        return out, detail
     first = points[start]
     start_ms, nav0 = _ms(first.get("at")), _number(first.get("nav_krw"))
     last_ms = _ms(points[-1].get("at"))
@@ -160,7 +174,7 @@ def replay(points: list[Mapping[str, Any]], rows: list[Mapping[str, Any]]) -> di
                 "days": round(max(0, (last_ms or 0) - (start_ms or 0)) / 86_400_000, 1)})
     if start_ms is None or nav0 is None or nav0 <= 0:
         out.update({"state": STATE_HELD, "held": 1, "held_reason": HELD_INVALID_NAV})
-        return out
+        return out, detail
     units, per_unit = nav0 / START_NAV_PER_UNIT, START_NAV_PER_UNIT
     peak, peak_at, as_of = per_unit, first.get("at"), first.get("at")
     flows = [f for f in unit_flows(rows) if isinstance(f["at_ms"], int)]     # one at or before the start never lands
@@ -172,6 +186,7 @@ def replay(points: list[Mapping[str, Any]], rows: list[Mapping[str, Any]]) -> di
     first_block = min(blocking, default=None)
     applied = out["flows_applied"]
     previous_ms, reason, unvalued = start_ms, None, 0
+    detail["trail"].append({"at_ms": start_ms, "at": as_of, "nav_per_unit": per_unit, "drawdown_pct": 0.0})
     for point in points[start + 1:]:
         point_ms, nav = _ms(point.get("at")), _number(point.get("nav_krw"))
         if point_ms is None or nav is None or nav <= 0:
@@ -193,12 +208,20 @@ def replay(points: list[Mapping[str, Any]], rows: list[Mapping[str, Any]]) -> di
         # D-H6-8: each flow is its own issue or burn at the unit value before the point's flows.
         unit_value = before / units
         for flow, flow_value in zip(landing, values):
-            units += (flow_value if flow["kind"] == "deposit" else -flow_value) / unit_value
+            delta = (flow_value if flow["kind"] == "deposit" else -flow_value) / unit_value
+            units += delta
             applied[flow["kind"]] += 1
+            detail["applied"].append({"key": flow["key"], "kind": flow["kind"], "at_ms": point_ms,
+                                      "at": point.get("at"), "units_delta": delta, "units_after": units})
         per_unit = nav / units
-        if per_unit > peak:
+        landed = [moment for moment in resets_ms if previous_ms < moment <= point_ms]
+        detail["resets_landed"] += [{"reset_ms": moment, "at": point.get("at"), "nav_per_unit": per_unit}
+                                    for moment in landed]
+        if landed or per_unit > peak:
             peak, peak_at = per_unit, point.get("at")
         previous_ms, as_of = point_ms, point.get("at")
+        detail["trail"].append({"at_ms": point_ms, "at": as_of, "nav_per_unit": per_unit,
+                                "drawdown_pct": round((per_unit / peak - 1.0) * 100.0, 2)})
     held = len(blocking) + unvalued if reason in (HELD_OPEN_EXCEPTION, HELD_UNVALUED) else (1 if reason else 0)
     out.update({
         "state": STATE_HELD if reason else STATE_RUNNING, "as_of": as_of, "held": held, "held_reason": reason,
@@ -207,7 +230,8 @@ def replay(points: list[Mapping[str, Any]], rows: list[Mapping[str, Any]]) -> di
     })
     out["h6c_askable"] = (out["state"] == STATE_RUNNING and out["days"] >= H6C_MIN_DAYS
                           and all(applied[kind] >= 1 for kind in UNIT_KINDS))
-    return out
+    detail["units"] = units
+    return out, detail
 
 
 def shadow(state_dir: Path) -> dict[str, Any]:

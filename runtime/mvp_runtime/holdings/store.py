@@ -47,7 +47,7 @@ from ..filelock import locked
 from ..paths import repo_root as _repo_root
 from . import allocation, binance_wallet, cash_flows, classification, combined, disclosure, overseas_gain, rebalance
 from . import candidates as candidates_mod
-from . import unit_shadow
+from . import unit_authority, unit_shadow
 from .board import aggregate_view, render_view
 from .toss_account import MARKET_OVERSEAS, TossHoldingsFeed, read_holdings, select_holdings_feed
 
@@ -172,7 +172,10 @@ def refresh(*, now: str, root: Path | None = None, timeout_seconds: int = 10) ->
     with :func:`mark_told`, so a message the channel did not take is offered again next fire.
 
     Never raises: a holdings read is bookkeeping, and a failure becomes a status string and a moved
-    mark. A failed read keeps the previous snapshot."""
+    mark. A failed read keeps the previous snapshot.
+
+    After H6c's switch (Thomas 2026-12-23) ``alert`` stays None and ``unit_notices`` lists the notices of the
+    NAV-per-unit verdict as ``(token, text)``, each recorded with :func:`mark_unit_told` once delivered."""
     try:
         _write_json(refresh_mark_path(root), {"attempted_at": now},
                     code="HOLDINGS_REFRESH_MARK_LOCKED", label="holdings refresh mark")
@@ -325,7 +328,7 @@ def refresh(*, now: str, root: Path | None = None, timeout_seconds: int = 10) ->
     if flows_note:
         body.setdefault("cash_flows", {"mode": cash_flows.ACCOUNTING_MODE})["error"] = flows_note
     # H6b-shadow (H6B_UNIT_SHADOW S1–S5, Thomas 2026-10-28): every complete NAV is a point, and the unit path is
-    # recomputed from the points and the ledger. Display only: nothing judges by it, and a failure costs this block.
+    # recomputed from the points and the ledger. Display only until H6c's switch; a failure costs this block.
     try:
         total = (block or {}).get("combined_total_krw")
         if (block or {}).get("portfolio_nav_complete") and isinstance(total, (int, float)) and total > 0:
@@ -335,6 +338,20 @@ def refresh(*, now: str, root: Path | None = None, timeout_seconds: int = 10) ->
         body["unit_shadow"] = unit_shadow.shadow(state_dir(root))
     except Exception as exc:  # noqa: BLE001 — see the comment above
         body["unit_shadow"] = {"state": unit_shadow.STATE_BROKEN, "error": _reason(exc)}
+    # H6c (H6C_UNIT_AUTHORITY HQ1–HQ7, Thomas 2026-12-23): once Thomas's switch line stands, the verdict above is
+    # replaced by the NAV-per-unit one. Not knowing whether it stands withholds the verdict; it never falls back.
+    unit_notices: list[tuple[str, str]] = []
+    try:
+        judged = unit_authority.judge(state_dir(root), now=now, shadow=body["unit_shadow"])
+        if judged is not None:
+            body["unit_shadow"], unit_notices = judged.shadow, judged.notices
+            if block is not None:
+                unit_authority.overlay(block, state=judged.state, drawdown_pct=judged.drawdown_pct)
+            combined_note += f"; unit drawdown {judged.state}"
+    except Exception as exc:  # noqa: BLE001 — see the comment above
+        if block is not None:
+            unit_authority.overlay(block, state=combined.STATE_UNKNOWN, drawdown_pct=None)
+        combined_note += f"; unit authority unread ({_reason(exc)})"
     try:
         band_alert = band_notice(body, now=now, root=root)
         candidate_alert = candidate_notice(root)
@@ -359,7 +376,7 @@ def refresh(*, now: str, root: Path | None = None, timeout_seconds: int = 10) ->
     except Exception as exc:  # noqa: BLE001 — see the docstring
         return {"status": f"holdings snapshot: not persisted ({type(exc).__name__})", "alert": None}
     edge = None
-    if block is not None:
+    if block is not None and "drawdown_basis" not in block:
         # The alert is a Telegram message, so it is built from what may leave.
         edge = combined.alert(outward["combined"], told=combined.read_told(state_dir(root)), as_of=body["as_of"])
     if auto_classified:
@@ -367,7 +384,7 @@ def refresh(*, now: str, root: Path | None = None, timeout_seconds: int = 10) ->
     return {"status": f"holdings snapshot: refreshed; {combined_note}", "alert": edge,
             "readiness_alert": readiness_alert, "exception_alert": exception_alert,
             "rule_flow_alert": rule_flow_alert, "band_alert": band_alert,
-            "candidate_alert": candidate_alert}
+            "candidate_alert": candidate_alert, "unit_notices": unit_notices}
 
 
 AUTO_CANDIDATES_FILENAME = "holdings_auto_candidates.json"
@@ -681,6 +698,11 @@ def mark_blocked_told(token: str, *, now: str, root: Path | None = None) -> bool
 def mark_told(state: str, *, now: str, root: Path | None = None) -> None:
     """Record the drawdown state Thomas was told — called only after the message was delivered."""
     combined.write_told(state_dir(root), state, now=now)
+
+
+def mark_unit_told(token: str, *, now: str, root: Path | None = None) -> None:
+    """Record a delivered NAV-per-unit notice (H6c) — only after delivery."""
+    unit_authority.mark_told(state_dir(root), token, now=now)
 
 
 def refresh_snapshot(*, now: str, root: Path | None = None, timeout_seconds: int = 10) -> str:
