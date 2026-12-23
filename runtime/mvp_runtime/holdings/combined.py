@@ -63,6 +63,9 @@ sum of some of them is the number most easily mistaken for the whole (D-H2-7).
 from another scope (or from before H2, which has none) is not compared against: the next complete
 total initializes a new one, so a change of scope never reads as a gain or a drop.
 
+**After H6c's switch this figure is display only** (Thomas 2026-12-23): the verdict and the alert come from the
+NAV per unit (``unit_authority``), and what this module computes stays on the board as the raw drawdown.
+
 **Deposits and withdrawals are drawdowns to this metric.** These two snapshots carry no cash flows,
 so a withdrawal reads as a fall from peak. The documented answer is ``scripts/holdings_board.py
 --reset-peak`` after a deposit or withdrawal; the alert says so.
@@ -125,6 +128,7 @@ STATE_INITIALIZED = "initialized"
 STATE_CLEAR = "clear"
 STATE_BREACHED = "breached"
 STATE_UNKNOWN = "unknown"
+STATE_HELD = "held"          # H6c only: the unit path is held, so the verdict is withheld
 
 # The combined block's keys, exactly — it rides the stored snapshot, so a key here is a decision about
 # what may leave the process (the same rule as board.AGGREGATE_KEYS).
@@ -463,7 +467,7 @@ def combine(toss_view: dict[str, Any], *, usd_krw_rate: float | None, root: Path
 
 def _baseline_id(state_dir: Path) -> str | None:
     """The newest ``baseline_set`` id: the baseline the standing peak was started from."""
-    for row in reversed(baseline_log.verify(state_dir)):
+    for row in reversed(baseline_log.raw_rows(state_dir)):
         if row.get("event") == baseline_log.EVENT_BASELINE_SET:
             return row["baseline_id"]
     return None

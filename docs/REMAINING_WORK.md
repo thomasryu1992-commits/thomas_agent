@@ -51,9 +51,9 @@ as of 2026-11-04. No section was re-surveyed, so a section's own text is still a
 >        once, checked by code, at his terminal (#1399, 2026-11-08; §11).
 >     4. A sale whose settlement date moves amends the windows that recorded it (#1400).
 >     The transaction-list settlement path has not seen a real sell yet.
->   - The unit shadow has run since 2026-11-08 03:33Z. A deposit and a withdrawal have applied since. H6c can be
->     asked from 2026-11-22 03:33Z, once the door shows `h6c_askable`. Its packet is drafted ahead
->     (`H6C_UNIT_AUTHORITY_V0.1.md`, #1359).
+>   - The unit shadow has run since 2026-11-08 03:33Z. H6c was asked and decided on 2026-12-23, every item as
+>     recommended (`H6C_UNIT_AUTHORITY_V0.1.md`), and is built (`holdings/unit_authority.py`). What is left is
+>     Thomas's: the deploy, then the one-time switch command at his terminal. Until then the raw total judges.
 >   - Toss deposits and withdrawals in quiet windows are closed by rule: `quiet_window` v1 (#1315), v2 (#1339) and
 >     v3 (#1346, small inflows as interest) (`HOLDINGS_STATUS_READ_AND_AUTO_FLOWS_V0.1.md`).
 > - **Toss orders and rebalancing:**

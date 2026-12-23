@@ -251,6 +251,7 @@ def test_nothing_is_applied_and_no_unit_exists(tmp_path):
 
 DOOR_ALLOWED = frozenset({"runtime/mvp_runtime/holdings/cash_flows.py", "runtime/mvp_runtime/holdings/store.py",
                           "runtime/mvp_runtime/holdings/unit_shadow.py",     # H6b-shadow reads it, no door
+                          "runtime/mvp_runtime/holdings/unit_authority.py",  # H6c judges by it, no door (its own test)
                           "scripts/holdings_board.py"})     # the terminal's cutover command, not a door
 # C7 PR-D self-test (Thomas 2026-10-12): may IMPORT cash_flows to run its synthetic lanes, nothing more. The
 # ledger/state filename literals stay forbidden for it as for every other module, and the exemption is this one

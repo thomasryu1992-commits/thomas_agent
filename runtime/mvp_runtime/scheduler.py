@@ -1385,6 +1385,15 @@ def _execute(
             else:
                 holdings_store.mark_told(state, now=now, root=repo_root)
                 status = f"{status}; drawdown {state} told"
+        # H6c (Thomas 2026-12-23): the NAV-per-unit verdict's notices, none before Thomas's switch. Each is its
+        # own message with its own mark, so one that fails is offered again without repeating the others.
+        for token, text in result.get("unit_notices") or ():
+            failure = _tell(text)
+            if failure:
+                status = f"{status}; unit {token.partition('=')[0]} not sent:{failure}"
+            else:
+                holdings_store.mark_unit_told(token, now=now, root=repo_root)
+                status = f"{status}; unit {token.partition('=')[0]} told"
         # H6 readiness (Thomas 2026-10-09): told once, when the evidence first suffices; enables nothing.
         if result.get("readiness_alert"):
             failure = _tell(result["readiness_alert"])

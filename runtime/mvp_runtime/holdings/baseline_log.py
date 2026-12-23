@@ -38,7 +38,11 @@ CAUSE_BOOTSTRAP = "bootstrap"            # the baseline that stood when the log 
 CAUSE_FIRST_COMPLETE = "first_complete"  # no peak, and no reset asked for one
 CAUSE_AFTER_RESET = "after_reset"        # answers a reset_requested
 CAUSE_SCOPE_CHANGE = "scope_change"      # the standing peak belonged to another scope
-CAUSES = (CAUSE_BOOTSTRAP, CAUSE_FIRST_COMPLETE, CAUSE_AFTER_RESET, CAUSE_SCOPE_CHANGE)
+CAUSE_UNITIZATION = "unitization"        # H6c: the NAV-per-unit peak took over the verdict
+CAUSES = (CAUSE_BOOTSTRAP, CAUSE_FIRST_COMPLETE, CAUSE_AFTER_RESET, CAUSE_SCOPE_CHANGE, CAUSE_UNITIZATION)
+# H6c (Thomas 2026-12-23): the unit peak's lines carry this scope and NAV per unit, never KRW. The raw total keeps
+# its own baseline beside them (HQ4), so each side reads only its own lines.
+UNIT_SCOPE_VERSION = "unitized-v1"
 BASELINE_LOG_TAMPERED = "HOLDINGS_BASELINE_LOG_TAMPERED"
 BASELINE_RESET_REFUSED = "HOLDINGS_BASELINE_RESET_REFUSED"
 
@@ -52,8 +56,19 @@ def verify(state_dir: Path) -> list[dict[str, Any]]:
     return chained_log.verify(path(state_dir), record_type=RECORD_TYPE, tamper_code=BASELINE_LOG_TAMPERED)
 
 
+def raw_rows(state_dir: Path) -> list[dict[str, Any]]:
+    """The raw total's lines: every line that is not the unit peak's."""
+    return [row for row in verify(state_dir) if row.get("scope_version") != UNIT_SCOPE_VERSION]
+
+
+def unit_rows(state_dir: Path) -> list[dict[str, Any]]:
+    """The NAV-per-unit peak's lines (H6c)."""
+    return [row for row in verify(state_dir) if row.get("scope_version") == UNIT_SCOPE_VERSION]
+
+
 def last(state_dir: Path) -> dict[str, Any] | None:
-    rows = verify(state_dir)
+    """The raw total's newest line."""
+    rows = raw_rows(state_dir)
     return rows[-1] if rows else None
 
 
@@ -69,6 +84,6 @@ def append(state_dir: Path, event: str, *, at: str, fields: Mapping[str, Any]) -
 
 
 def pending_reset(state_dir: Path) -> dict[str, Any] | None:
-    """The reset request no baseline has answered yet, if the last event is one."""
+    """The raw total's reset request no baseline has answered yet, if its last event is one."""
     row = last(state_dir)
     return row if row and row.get("event") == EVENT_RESET_REQUESTED else None

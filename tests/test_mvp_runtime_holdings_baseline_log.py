@@ -119,7 +119,8 @@ def test_a_broken_chain_is_refused_and_no_baseline_moves(tmp_path):
 
 def test_the_block_carries_the_id_and_no_door_reads_the_log(tmp_path):
     assert "baseline_id" in combined.COMBINED_KEYS
-    allowed = {ROOT / "runtime" / "mvp_runtime" / "holdings" / n for n in ("baseline_log.py", "combined.py")}
+    allowed = {ROOT / "runtime" / "mvp_runtime" / "holdings" / n for n in ("baseline_log.py", "combined.py",
+                                                                                  "unit_authority.py")}     # H6c: not a door
     offenders = []
     for path in [*(ROOT / "runtime").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")]:
         if path in allowed:

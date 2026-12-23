@@ -4,10 +4,10 @@ Regenerate with `python scripts/build_diagnostic_code_index.py`. `tests/test_dia
 
 Answers the question `REMAINING_WORK.md` §G3 says an operator actually asks: **a code came out of the runtime — where is it raised, and what test is it behind?** The `condition` column is the guarding `if`, unparsed from the source, so it cannot drift from what the code does the way a written description would.
 
-- **662** distinct codes across **1362** raise sites
+- **664** distinct codes across **1370** raise sites
 - **22** exception classes carry them
 - **65** codes are raised from more than one module (see below)
-- **179** raise sites build their code at runtime rather than from a literal and are not indexable; they are counted rather than guessed at
+- **183** raise sites build their code at runtime rather than from a literal and are not indexable; they are counted rather than guessed at
 - **46** raise sites carry a human-readable **message** where a code would go, so there is nothing to look up — a different gap from the line above, and counted apart from it
 
 ## Codes raised from more than one module
@@ -531,6 +531,7 @@ Not automatically a defect — `APPROVAL_EXPIRED` meaning one thing in seven mod
 | `HOLDINGS_CASH_FLOW_EVENT_INVALID` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `_validate` | `event == EVENT_TOSS_WINDOW and (not set(row['residual_status'].values()) <= {'OPEN', 'CLEAR'})` |
 | `HOLDINGS_CASH_FLOW_EVENT_INVALID` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `_validate` | `missing` |
 | `HOLDINGS_CASH_FLOW_EVENT_INVALID` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `_validate` | `row.get(name) not in allowed` |
+| `HOLDINGS_CASH_FLOW_EVENT_INVALID` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `rows` | `any((line.get('event') not in UNIT_EVENTS for line in lines))` |
 | `HOLDINGS_CASH_FLOW_LEDGER_TAMPERED` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `build` | `adoption is None` |
 | `HOLDINGS_CASH_FLOW_LEDGER_TAMPERED` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `load_state` | `—` |
 | `HOLDINGS_CASH_FLOW_LEDGER_TAMPERED` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `load_state` | `not isinstance(body, dict)` |
@@ -562,6 +563,13 @@ Not automatically a defect — `APPROVAL_EXPIRED` meaning one thing in seven mod
 | `HOLDINGS_CLASSIFICATION_UNREADABLE` | `ToolError` | `runtime/mvp_runtime/holdings/classification.py` | `load` | `not isinstance(body, dict) or body.get('record_type') != RECORD_TYPE` |
 | `HOLDINGS_CLASSIFICATION_UNREADABLE` | `ToolError` | `runtime/mvp_runtime/holdings/classification.py` | `load` | `not isinstance(version, int) or version < 0` |
 | `HOLDINGS_SNAPSHOT_UNREADABLE` | `ToolError` | `runtime/mvp_runtime/holdings/store.py` | `_unreadable` | `—` |
+| `HOLDINGS_UNIT_AUTHORITY_LINE_MISSING` | `ToolError` | `runtime/mvp_runtime/holdings/unit_authority.py` | `_path` | `row is None` |
+| `HOLDINGS_UNIT_AUTHORITY_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/unit_authority.py` | `_askable` | `authority_row(rows) is not None` |
+| `HOLDINGS_UNIT_AUTHORITY_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/unit_authority.py` | `_askable` | `not block['h6c_askable']` |
+| `HOLDINGS_UNIT_AUTHORITY_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/unit_authority.py` | `set_authority` | `(confirm or '').strip() != SCOPE_VERSION` |
+| `HOLDINGS_UNIT_AUTHORITY_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/unit_authority.py` | `set_authority` | `not (requested_by or '').strip()` |
+| `HOLDINGS_UNIT_AUTHORITY_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/unit_authority.py` | `set_authority` | `not interactive` |
+| `HOLDINGS_UNIT_AUTHORITY_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/unit_authority.py` | `set_authority` | `not written` |
 | `HOST_NOT_ALLOWED` | `ToolBlocked` | `runtime/mvp_runtime/crypto/account.py` | `__init__` | `host not in ALLOWED_ACCOUNT_HOSTS` |
 | `HYPOTHESIS_TRIAL_ALREADY_CLOSED` | `ToolError` | `runtime/mvp_runtime/crypto/forward_trial.py` | `close_trial` | `candidate in closed_trial_ids(root)` |
 | `HYPOTHESIS_TRIAL_ALREADY_CLOSED` | `ToolError` | `runtime/mvp_runtime/crypto/forward_trial.py` | `close_trial` | `line.get('close') is not None` |
