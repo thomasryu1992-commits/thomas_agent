@@ -8,8 +8,10 @@ Thomas answered "병합하고 측정": #1498 was merged and `scripts/research/mu
   passes, but inside the assumed half-spread's own cost.
 - **Checked.** A separately written calculator gave the same Sharpe, p-value and decade means; on synthetic markets it
   had matched the script to rounding before the run.
-- **What it changes.** Trend is an eligible first leg of `STRATEGY_BUNDLE_V0.1`. The second leg now needs an annual
-  Sharpe near 1.0 at 20% volatility, about the bar for a strategy standing alone, so the bundle eases the bar little.
+- **What it changes.** Trend passed lines 1 and 2 of the leg rule (`STRATEGY_BUNDLE_V0.1` §4); line 4 waits for a
+  second leg, and the rule itself takes effect on 2027-03-22. The second leg now needs an annual
+  Sharpe near 1.0 at 20% volatility, about the bar for a strategy standing alone, so the bundle eases the bar little. A repeat
+  of the past drawdown (31.6% of total position) would by itself pass the bundle's 30%-of-capital line.
 - **What stays shut.** No second lookback, basket, sizing or recent-only version is measured. The rule was not tightened
   after seeing the weak recent stretch either.
 
