@@ -136,7 +136,9 @@ def test_a_weight_trades_the_day_after_it_is_set_and_earns_from_the_day_after_th
     later = [d for d in mat.month_ends(days) if d > decision][0]
     trade = days[days.index(later) + 1]
     new = mat.weights(markets, later)
-    assert daily[trade]["cost"] == pytest.approx(mat.COST * sum(abs(new[s] - w[s]) for s in w))
+    drift = lambda day: sum(abs(w[s] * markets[s].by_day[day]) for s in w)  # noqa: E731
+    assert daily[earning]["cost"] == pytest.approx(mat.COST * drift(earning)) and drift(earning) > 0
+    assert daily[trade]["cost"] == pytest.approx(mat.COST * (drift(trade) + sum(abs(new[s] - w[s]) for s in w)))
 
 
 def test_longs_pay_funding_for_every_night_and_shorts_and_currencies_pay_none():
@@ -201,6 +203,24 @@ def test_run_refuses_outside_the_sandbox_and_on_other_files(tmp_path, monkeypatc
     monkeypatch.setattr(mat, "FILES_SHA256", mat.files_digest(root))
     assert mat.main(["run", "--cache", str(tmp_path)]) == mat.EXIT_BLOCKED
     assert "registered window" in capsys.readouterr().err
+
+
+def test_run_reads_registered_files_to_a_report(tmp_path, monkeypatch, capsys):
+    root = mat.source_dir(tmp_path)
+    for k, name in enumerate(mat.MARKETS.values()):
+        s = _series(_noise(k, 1100))
+        _write(root, name, [(f"{d} 23:00:00", a, p) for d, a, p in zip(s.days, s.adjusted, s.raw)])
+    first = mat.first_month(mat.basket_sizes(mat.load(root)))
+    monkeypatch.setattr(mat.xsb, "_in_sandbox", lambda: True)
+    monkeypatch.setattr(mat, "FILES_SHA256", mat.files_digest(root))
+    monkeypatch.setattr(mat, "START", first)
+    monkeypatch.setattr(mat, "END", date(2012, 2, 29))
+    monkeypatch.setattr(mat, "measure", lambda markets, _m=mat.measure: _m(markets, mat.START, mat.END))
+    assert mat.main(["run", "--cache", str(tmp_path)]) == mat.EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert {"verdict", "p_one_sided", "above_zero_since_2010", "annual_sharpe", "volatility_pct_per_year",
+            "max_drawdown_pct", "decades_net_pct_per_year", "shown_only", "files_sha256", "source"} <= set(report)
+    assert report["verdict"] in ("LEG_PASS", "LEG_FAIL") and report["span"][0] == first.isoformat()
 
 
 def test_plan_shows_counts_and_no_result(tmp_path, capsys):

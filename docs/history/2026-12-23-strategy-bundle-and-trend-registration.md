@@ -18,6 +18,8 @@ B1–B4 of `docs/proposals/STRATEGY_BUNDLE_V0.1.md` at their defaults ("기본�
   return of any book was computed on the real files.
 - **What is weaker than usual.** The files roll contracts differently from the venue, which loop §421's yardstick 2
   said to refuse; B4 is that exception. The files were pulled by hand at a pinned commit, not by a merged fetch script.
-- **Checks.** 15 tests on synthetic markets; 26 of 26 deliberate breakages of the rules are caught.
+  The three currency futures carry the interest differential, which a zero-funding perp does not pay, so their part of
+  the reading can flatter the book; for metals and indices the substitution mostly costs it.
+- **Checks.** 16 tests on synthetic markets; 28 of 28 deliberate breakages of the rules are caught.
 
 No judgement code, running screen, factory or live path changed.

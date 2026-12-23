@@ -107,7 +107,7 @@ core thin while lanes grow, stated as rules:
   did not move with it:
   - Judgement rules loosen only at a research-epoch boundary (`RESEARCH_EPOCH_V0.1.md` Q3): each cohort's
     close, the first on 2027-03-22 (Thomas 2026-10-06). Entry criteria, FORWARD_CONFIRMED and the holdout
-    rules stay as they are. One addition from that date: a bundle fixed in advance is judged by its own rule, and
+    rules stay as they are. One addition, from 2027-03-22: a bundle fixed in advance is judged by its own rule, and
     its legs by theirs (`STRATEGY_BUNDLE_V0.1.md` §3–§4, Thomas 2026-12-23); a strategy judged alone keeps the
     entry criteria.
   - A switch that names its own decision stays closed until that decision, e.g.

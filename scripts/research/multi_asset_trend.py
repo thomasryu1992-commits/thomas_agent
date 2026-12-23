@@ -10,7 +10,8 @@ those files once, long or short by the sign of each market's own trailing twelve
 - **Return of a market-day:** change of the back-adjusted price over the previous day's *traded* price. The files are
   stitched by differences (panama), so the adjusted level itself reaches zero and below and is never a denominator.
 - **Timing:** weights are set on the last trading day of a month, traded at the next day's close, and earn from the
-  day after that.
+  day after that. Between two decisions a position is held at its size, and the trade that brings it back to that
+  size after each day's move is charged like any other.
 - **Rule** (:func:`verdict`): mean monthly net return above zero at a one-sided 0.05, and above zero since 2010.
 - **Shown, never judged:** the always-long book at the same sizing, and twenty books whose signs are fixed at random.
 """
@@ -199,9 +200,9 @@ def simulate(markets: Mapping[str, Series], start: date, end: date,
         gross = sum(w * markets[s].by_day.get(day, 0.0) for s, w in book.items())
         nights = (day - previous).days
         funding = sum(w for s, w in book.items() if w > 0 and s not in NO_FUNDING) * FUNDING_ANNUAL * nights / 365
-        cost = 0.0
+        cost = COST * sum(abs(w * markets[s].by_day.get(day, 0.0)) for s, w in book.items())   # back to its size
         if pending is not None:                          # decided on the previous trading day, traded at this close
-            cost = COST * sum(abs(pending.get(s, 0.0) - book.get(s, 0.0)) for s in set(pending) | set(book))
+            cost += COST * sum(abs(pending.get(s, 0.0) - book.get(s, 0.0)) for s in set(pending) | set(book))
             book, pending = pending, None
         if day >= start:
             out[day] = {"gross": gross, "cost": cost, "funding": funding, "net": gross - cost - funding}
