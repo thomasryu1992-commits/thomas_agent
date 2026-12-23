@@ -17,7 +17,7 @@ import pytest
 
 from runtime.mvp_runtime.errors import ToolError
 from runtime.mvp_runtime.holdings import baseline_log, board, cash_flows, combined, store, unit_authority, unit_shadow
-from tests._h6d_support import events, iso, ledger, ms, resolve, set_cutover, toss_fire
+from tests._h6d_support import CURRENT_OK, events, iso, ledger, ms, resolve, set_cutover, toss_fire
 from tests.test_mvp_runtime_holdings import (  # noqa: F401 — gate_open and creds are fixtures
     NOW, _complete, _fire, _toss, creds, gate_open, operator_mod,
 )
@@ -230,7 +230,27 @@ def _shortened_after_the_switch(book):
     path.write_text("\n".join(path.read_text(encoding="utf-8").splitlines()[:-1]) + "\n", encoding="utf-8")
 
 
+def _lost_points(book):
+    unit_shadow.path(book.dir).unlink()
+    book.point(17, 9_000_000)                                  # this fire's own point: a valid chain of one
+
+
+def _older_points(book):
+    path = unit_shadow.path(book.dir)
+    path.write_text("\n".join(path.read_text(encoding="utf-8").splitlines()[:-1]) + "\n", encoding="utf-8")
+    book.point(17, 9_000_000)
+
+
+def _rebuilt_points(book):
+    unit_shadow.path(book.dir).unlink()
+    for day in (14, 15, 17):                                   # the switch's last point is there, its start is not
+        book.point(day, 9_000_000)
+
+
 @pytest.mark.parametrize(("damage", "code"), [
+    (_rebuilt_points, unit_authority.UNIT_PATH_LOST),
+    (_lost_points, unit_authority.UNIT_PATH_LOST),
+    (_older_points, unit_authority.UNIT_PATH_LOST),
     (_tamper_points, unit_shadow.NAV_POINTS_TAMPERED),
     (_tamper_ledger, unit_authority.UNIT_AUTHORITY_LINE_MISSING),
     (_older_ledger, unit_authority.UNIT_AUTHORITY_LINE_MISSING),
@@ -244,6 +264,34 @@ def test_a_broken_record_withholds_the_verdict_and_says_so_daily(switched, damag
     assert (judged.state, judged.drawdown_pct) == (combined.STATE_UNKNOWN, None)
     assert judged.shadow == {"state": "broken", "error": code, "authority": True, "h6c_askable": False}
     assert [t for t, _ in judged.notices] == [f"withheld_day={switched.at(17)[:10]}"] and code in _text(judged)
+
+
+def test_an_unreadable_file_before_the_switch_is_still_before_it(book, monkeypatch):
+    def denied(_state_dir):
+        raise OSError("denied")
+
+    monkeypatch.setattr(cash_flows, "verify", denied)
+    assert unit_authority.standing(book.dir) == unit_authority.OFF
+
+
+def test_the_readiness_and_the_summary_do_not_see_the_unit_lines(book):
+    def judged():
+        ready = cash_flows.readiness(book.dir, now=book.at(16), current=CURRENT_OK)
+        counts = cash_flows.summary(book.dir)
+        return ready["checks"], ready["ready"], ready["exceptions"], {**counts, "events": None}
+
+    book.flow(16, 1_000_000)
+    book.point(16, 11_450_000)
+    before, lines = judged(), len(ledger(book.dir))
+    book.switch(16)
+    unlanded = judged()
+    book.flow(16.5, 1_000_000)
+    book.point(16.5, 12_450_000)
+    without = judged()
+    book.judge(16.5)
+    assert before == unlanded and judged() == without
+    assert [r["event"] for r in ledger(book.dir)[lines:] if r["event"] in cash_flows.UNIT_EVENTS] == [
+        cash_flows.EVENT_UNIT_AUTHORITY, cash_flows.EVENT_UNITS_CHANGED]
 
 
 def test_a_fire_whose_own_point_failed_is_not_computed_around(switched):

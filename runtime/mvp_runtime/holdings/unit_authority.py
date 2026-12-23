@@ -49,6 +49,7 @@ SCOPE_VERSION = baseline_log.UNIT_SCOPE_VERSION
 BASIS_UNIT = "unit"
 UNIT_AUTHORITY_REFUSED = "HOLDINGS_UNIT_AUTHORITY_REFUSED"
 UNIT_AUTHORITY_LINE_MISSING = "HOLDINGS_UNIT_AUTHORITY_LINE_MISSING"
+UNIT_PATH_LOST = "HOLDINGS_UNIT_PATH_LOST"
 UNIT_TOLD_LOCKED = "HOLDINGS_UNIT_TOLD_LOCKED"
 TOLD_FILENAME = "holdings_unit_told.json"
 
@@ -85,7 +86,7 @@ def standing(state_dir: Path) -> str:
     witnessed = any(r.get("cause") == baseline_log.CAUSE_UNITIZATION for r in baseline_log.unit_rows(state_dir))
     try:
         present = authority_row(cash_flows.verify(state_dir)) is not None
-    except ToolError:
+    except Exception:  # noqa: BLE001 — any failed read: the witness decides, so before the switch nothing changes
         present = False
     return ON if present else LINE_MISSING if witnessed else OFF
 
@@ -204,19 +205,26 @@ def _record_units(state_dir: Path, rows: list[Mapping[str, Any]], applied: list[
 
 def _path(state_dir: Path, *, now: str) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
     """(block, trail, the switch's last point in ms), with this fire's lines written. Raises rather than guess."""
+    saved = cash_flows.load_state(state_dir)       # before the ledger: a line landing in between is then only newer
     rows = cash_flows.verify(state_dir)
     row = authority_row(rows)
     if row is None:
         raise ToolError(UNIT_AUTHORITY_LINE_MISSING, "the ledger does not hold the switch the baseline log records")
-    problem = cash_flows.standing_problem(rows, cash_flows.load_state(state_dir))
+    problem = cash_flows.standing_problem(rows, saved)
     if problem is not None:
         raise ToolError(cash_flows.LEDGER_TAMPERED, f"the ledger does not continue its checkpoint ({problem})")
     since_ms = unit_shadow._ms(row["as_of"])
     if since_ms is None:
         raise ToolError(cash_flows.LEDGER_TAMPERED, "the switch line has no readable time")
+    # The path the switch took over must still be there. A lost log, or an older copy of it, is a valid chain that
+    # would start again at 100 with no drawdown.
+    points = unit_shadow.verify(state_dir)
+    first = next((p.get("at") for p in points if p.get("h6_ready") is True), None)
+    if first != row["started_at"] or not any(p.get("at") == row["as_of"] for p in points):
+        raise ToolError(UNIT_PATH_LOST, "the NAV points no longer hold the path the switch took over")
     _ensure_baseline(state_dir, row, now=now)
     resets = _resets(state_dir)
-    block, detail = unit_shadow.walk(unit_shadow.verify(state_dir), rows, resets_ms=tuple(sorted(resets)))
+    block, detail = unit_shadow.walk(points, rows, resets_ms=tuple(sorted(resets)))
     _record_units(state_dir, rows, detail["applied"], since_ms=since_ms, now=now)
     _answer_resets(state_dir, resets, detail["resets_landed"], now=now)
     return block, detail["trail"], since_ms
