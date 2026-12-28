@@ -6,7 +6,7 @@ Answers the question `REMAINING_WORK.md` §G3 says an operator actually asks: **
 
 - **665** distinct codes across **1371** raise sites
 - **22** exception classes carry them
-- **65** codes are raised from more than one module (see below)
+- **66** codes are raised from more than one module (see below)
 - **183** raise sites build their code at runtime rather than from a literal and are not indexable; they are counted rather than guessed at
 - **46** raise sites carry a human-readable **message** where a code would go, so there is nothing to look up — a different gap from the line above, and counted apart from it
 
@@ -33,6 +33,7 @@ Not automatically a defect — `APPROVAL_EXPIRED` meaning one thing in seven mod
 | `CONSUMPTION_DISABLED` | `consumption.py`, `trial.py` |
 | `CONTENT_CHANGED` | `consumption.py`, `trial.py` |
 | `ENTRY_NOT_FOUND` | `registry_console.py`, `task_registry.py` |
+| `HOLDINGS_AUTOSELL_REFUSED` | `autosell.py`, `autosell_check.py` |
 | `INVALID_CANDIDATE` | `memory.py`, `permission.py` |
 | `INVALID_ROLE` | `assignment.py`, `permission.py` |
 | `INVALID_TIMESTAMP` | `intake.py`, `permission.py` |
@@ -501,7 +502,6 @@ Not automatically a defect — `APPROVAL_EXPIRED` meaning one thing in seven mod
 | `HOLDINGS_AUTOINVEST_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autoinvest.py` | `parse_spec` | `not items or len(items) > MAX_ITEMS or len({i['instrument'] for i in items}) != len(items)` |
 | `HOLDINGS_AUTOINVEST_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autoinvest.py` | `parse_spec` | `not sep or not ident.startswith('toss:overseas:') or (not re.match('^[A-Z][A-Z.\\-]{0,9}$', sym…` |
 | `HOLDINGS_AUTOINVEST_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autoinvest.py` | `parse_spec` | `not sep or quantity < 1 or (not ident.startswith('toss:domestic:')) or (len(ident.split(':')[2]…` |
-| `HOLDINGS_AUTOSELL_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autosell.py` | `_read_file` | `—` |
 | `HOLDINGS_AUTOSELL_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autosell.py` | `approve` | `any((i.get('open') for i in _read(state_dir).get('items') or []))` |
 | `HOLDINGS_AUTOSELL_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autosell.py` | `approve` | `body.get('approved_scenario')` |
 | `HOLDINGS_AUTOSELL_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autosell.py` | `approve` | `len(items) > MAX_ITEMS or len({i['instrument'] for i in items}) != len(items)` |
@@ -511,6 +511,7 @@ Not automatically a defect — `APPROVAL_EXPIRED` meaning one thing in seven mod
 | `HOLDINGS_AUTOSELL_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autosell.py` | `approve` | `quantity > math.floor(held.get(instrument, 0.0))` |
 | `HOLDINGS_AUTOSELL_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autosell.py` | `approve` | `sum((i['est_krw'] for i in items)) > DAILY_SELL_CAP_KRW` |
 | `HOLDINGS_AUTOSELL_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autosell.py` | `approve` | `timeutil.parse_iso(now) - timeutil.parse_iso(body['made_at']) > MAX_AGE` |
+| `HOLDINGS_AUTOSELL_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/autosell_check.py` | `read_file` | `—` |
 | `HOLDINGS_CASH_FLOW_ADOPT_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `_adoptable` | `legacy_import_refusal(rows, state)` |
 | `HOLDINGS_CASH_FLOW_ADOPT_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `_adoptable` | `not rows` |
 | `HOLDINGS_CASH_FLOW_ADOPT_REFUSED` | `ToolError` | `runtime/mvp_runtime/holdings/cash_flows.py` | `_adoptable` | `problem is None` |

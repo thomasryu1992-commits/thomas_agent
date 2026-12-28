@@ -61,9 +61,9 @@ as of 2026-11-04. No section was re-surveyed, so a section's own text is still a
 >     confirms (#1329–#1331, #1333–#1335, live since 2026-10-27; `G6_BUY_CASH_AUTOINVEST_V0.1.md`).
 >   - The sell half is decided (`G6_SELL_REBALANCE_V0.1.md`, Thomas 2026-11-11, every item as recommended): domestic
 >     ETF sells only, from a scenario Thomas confirms, 500,000 KRW a day. The code is built behind a closed gate
->     (#1437, `MVP_TOSS_ORDERS=buy_sell`), deployed closed on 2026-11-11 (`candidate-1437`). On 2026-12-24 Thomas
->     decided to turn it on, with no policy version bump; he changes the env value himself, and the first fire on a
->     trading day after that runs that month's check. Unverified until the first real sell: the packet's §6.
+>     (#1437, `MVP_TOSS_ORDERS=buy_sell`), deployed closed on 2026-11-11 (`candidate-1437`). Decided on 2026-12-24
+>     and turned on by Thomas on 2026-12-28, with no policy version bump. A monthly check that stops is told once a
+>     month and read at the Claude door (packet §4b). Unverified until the first real sell: the packet's §6.
 >   - The rebalancing calculator is terminal-only and places no order. Every decided RB item is built (#1320, #1322, #1324, #1325, #1327,
 >     the step-4 loss offset #1348, the per-instrument tax kind #1353; `REBALANCING_PROPOSAL_V0.1.md`).
 > - **Blog department v0.2** (`BLOG_DEPARTMENT_V0.1.md`): P1–P7 are built as shadows beside the vault path (#1326,

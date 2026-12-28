@@ -50,6 +50,8 @@ SHARED_ACROSS_MODULES = frozenset({
     "ARGUMENT_NOT_ACCEPTED", "AUTHORITY_RECORD_INVALID", "CANDIDATE_EXPIRED",
     "CANDIDATE_GONE", "CANDIDATE_INPUT_INVALID", "CANDIDATE_NOT_FOUND",
     "CONSUMPTION_DISABLED", "CONTENT_CHANGED", "ENTRY_NOT_FOUND",
+    # One meaning, two files: a sell file that does not parse (the reader moved out of the order module, 2026-12-28).
+    "HOLDINGS_AUTOSELL_REFUSED",
     "INVALID_CANDIDATE",
     "INVALID_ROLE", "INVALID_TIMESTAMP", "KILL_STATE_UNAVAILABLE",
     # Left 2026-10-25 with the assistant's doors, each down to one raise site: ALREADY_CONSUMED,

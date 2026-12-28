@@ -1,6 +1,6 @@
 # 제안: Claude가 holdings 검사 상태를 읽고, Toss 입출금은 규칙으로 자동 분류한다 (DRAFT v0.1)
 
-**상태:** IMPLEMENTED 2026-10-26 — **2026-11-04 상태 정정:** 결정된 것이 모두 지어져 배포됐다. v1은 candidate-1329, v2는 candidate-1339(2026-10-28), v3는 candidate-1348(2026-11-03)부터 돈다. **이전 상태(DECIDED):** R1 예, R2 예, R3 예, F1 A, F2 아니오(Thomas). PR-1(R1–R3: `toss_needs`, `holdings_status` v1.1, Claude 프로필, CLAUDE.md, #1314)과 PR-2(F1–F2: `quiet_window.v1`, Thomas 재분류 1회, 방향·개수 알림)를 지었다. 둘 다 병합·배포됐다(candidate-1329부터). 2026-10-28: 규칙이 닫지 않은 이유를 조건 이름으로 원장과 `--flows`에 남긴다(§3.2, Thomas). 같은 날 규칙 v2(§3.2a, Thomas): 체결 구간 포함, 1만 원 단위와 끝전 허용 범위, 미체결 주문 구간 제외. 2026-11-03: 규칙 v3(§3.2b, Thomas INC1–INC4): 체결·정산이 없는 창의 5천 원 미만 원화 유입을 이자(`income`)로 닫는다. 소액 유출은 그대로 Thomas가 본다. **결정 전 상태:** DRAFT — Thomas 결정 다섯 건(R1–R3, F1–F2)을 기다렸다. Thomas가 두 가지를 요청했다(2026-10-26). 하나는 holdings 검사의 이름과 상태만 Claude read door로 읽는 것이다(금액 없음). 다른 하나는 입출금을 사람이 닫지 않고 자동으로 확인하는 것이다. 코드·정책·스키마 변경은 없다.
+**상태:** IMPLEMENTED 2026-10-26 — **2026-12-28:** 읽기 통로에 이번 달 매도 점검의 상태를 더한다(v1.4, §2.1c, Thomas "예, 만들기"). **2026-11-04 상태 정정:** 결정된 것이 모두 지어져 배포됐다. v1은 candidate-1329, v2는 candidate-1339(2026-10-28), v3는 candidate-1348(2026-11-03)부터 돈다. **이전 상태(DECIDED):** R1 예, R2 예, R3 예, F1 A, F2 아니오(Thomas). PR-1(R1–R3: `toss_needs`, `holdings_status` v1.1, Claude 프로필, CLAUDE.md, #1314)과 PR-2(F1–F2: `quiet_window.v1`, Thomas 재분류 1회, 방향·개수 알림)를 지었다. 둘 다 병합·배포됐다(candidate-1329부터). 2026-10-28: 규칙이 닫지 않은 이유를 조건 이름으로 원장과 `--flows`에 남긴다(§3.2, Thomas). 같은 날 규칙 v2(§3.2a, Thomas): 체결 구간 포함, 1만 원 단위와 끝전 허용 범위, 미체결 주문 구간 제외. 2026-11-03: 규칙 v3(§3.2b, Thomas INC1–INC4): 체결·정산이 없는 창의 5천 원 미만 원화 유입을 이자(`income`)로 닫는다. 소액 유출은 그대로 Thomas가 본다. **결정 전 상태:** DRAFT — Thomas 결정 다섯 건(R1–R3, F1–F2)을 기다렸다. Thomas가 두 가지를 요청했다(2026-10-26). 하나는 holdings 검사의 이름과 상태만 Claude read door로 읽는 것이다(금액 없음). 다른 하나는 입출금을 사람이 닫지 않고 자동으로 확인하는 것이다. 코드·정책·스키마 변경은 없다.
 
 **대상:** Claude read door의 `holdings_status` 읽기(`HOST_PRIVILEGE_SEPARATION_V0.1.md` §4.19.2의 응답 계약 v1)와 H6 현금흐름 원장의 Toss 잔차 처리(`PORTFOLIO_CASH_FLOW_LEDGER_V0.1.md`, `holdings/cash_flows.py`).
 
@@ -105,6 +105,24 @@ v1.2의 `h6`에 `settlement` 블록 하나를 더한다. 같은 규칙을 따른
 - 읽는 법:
   - 매도는 셌는데 `settlement_entries`가 0이면 `settlementDate` 형식이 코드의 `YYYY-MM-DD` 비교와 맞지 않는다는 신호다.
   - `judged_by: legacy_counters`이면 창에서 깨끗한 결제일이 생겨도 검사는 PASS가 되지 않는다. 그 경우의 해법은 Thomas 터미널의 `--semantics-epoch`이고, 코드 수정이 아니다.
+
+### 2.1c v1.4 (매도 점검, Thomas 2026-12-28)
+
+**왜:** G6-sell을 켠 날(2026-12-28), 터미널의 "이번 달 점검: 아직"이 정상인지 멈춘 것인지 가릴 수 없었다. 점검이 이유 없이 넘어간 실행은 기록도 알림도 남기지 않았고, 문에도 나오지 않았다. 매도 점검이 멈추면 알리고 결과를 단어로 문에 싣는 안에 Thomas가 "예, 만들기"라고 답했다.
+
+v1.3에 `sell_check` 블록 하나를 더한다. 같은 규칙을 따른다: 허용 목록으로 새로 만들고, 모르는 단어는 `UNKNOWN` + `v1-partial`로 둔다. 블록이 없으면 없는 그대로다(partial이 아니다).
+
+| 필드 | 값 |
+|---|---|
+| `sell_check.month` | `YYYY-MM` (KST) |
+| `sell_check.state` | 끝남: `not_due` / `nothing_to_sell` / `drafted`. 정상 대기: `before_check_day` / `not_trading_day` / `scenario_active`. 막힘: `plan_refused` / `classification_unreadable` / `not_run` / `error` |
+| `sell_check.looked_at` | 마지막으로 본 실행의 시각 |
+| `sell_check.blocked_since` | 막힌 채 맞은 첫 거래일(막혔을 때만) |
+
+- 출처는 `holdings_autosell_check.json`이다. 보유 자산 실행이 끝날 때마다 `autosell.watch_check`가 쓴다. 단어와 날짜만 들어 있다. 문은 매도안 파일(LOCAL_ONLY)을 열지 않고, 주문을 내는 모듈도 불러오지 않는다.
+- **나가지 않는 것:** 종목, 수량, 금액, 계산기의 거절 이유 문구, 오류 코드.
+- **남는 노출:** `looked_at`이 최근이면 매도 게이트가 열려 있다는 것이 드러난다. `nothing_to_sell`과 `drafted`는 비중 범위를 벗어난 자산군이 있다는 것을 드러낸다. 어느 자산군인지, 얼마인지는 드러나지 않는다.
+- 게이트를 닫으면 파일을 쓰지 않는다. 마지막 단어가 남으므로 `looked_at`을 함께 읽는다.
 
 ### 2.2 경계
 

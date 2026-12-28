@@ -1432,6 +1432,8 @@ def _execute(
                 status = f"{status}; band notice told"
         # G6-buy (Thomas 2026-10-26): Thomas's approved buy scenario, a step of its own after a refresh that
         # landed. It never raises into the fire; its notice is told after delivery like every holdings notice.
+        sell_word: str | None = None          # what the month's sell check answered; None: not reached
+        sell_error: str | None = None
         if status.startswith("holdings snapshot: refreshed"):
             try:
                 invest = holdings_store.run_autoinvest(now=now, root=repo_root)
@@ -1480,6 +1482,7 @@ def _execute(
                 status = f"{status}; autosell error:{getattr(exc, 'reason_code', type(exc).__name__)}"
             try:
                 sell_draft = holdings_store.refresh_autosell_proposal(now=now, root=repo_root)
+                sell_word = sell_draft.get("status")
                 if sell_draft.get("status") == "drafted":
                     status = f"{status}; autosell proposal drafted"
                 if sell_draft.get("alert"):
@@ -1491,7 +1494,25 @@ def _execute(
                         holdings_store.mark_sell_proposal_told(token, now=now, root=repo_root)
                         status = f"{status}; autosell proposal told"
             except Exception as exc:  # noqa: BLE001 — a draft must not stop scheduling
-                status = f"{status}; autosell proposal error:{getattr(exc, 'reason_code', type(exc).__name__)}"
+                code = getattr(exc, "reason_code", type(exc).__name__)
+                sell_error = None if sell_word is not None else code      # a later mark's failure is not the check's
+                status = f"{status}; autosell proposal error:{code}"
+        # The month's sell check, watched on every fire (Thomas 2026-12-28): one blocked past a trading day is told
+        # once, with its reason. A fire whose refresh failed never reached the check, so this sits outside it.
+        try:
+            watched = holdings_store.watch_autosell_check(word=sell_word, error=sell_error, now=now, root=repo_root)
+            if watched["blocked"]:
+                status = f"{status}; autosell check blocked:{watched['blocked']}"
+            if watched["alert"]:
+                month, text = watched["alert"]
+                failure = _tell(text)
+                if failure:
+                    status = f"{status}; autosell check not sent:{failure}"
+                else:
+                    holdings_store.mark_autosell_check_told(month, root=repo_root)
+                    status = f"{status}; autosell check told"
+        except Exception as exc:  # noqa: BLE001 — a watcher must not stop scheduling
+            status = f"{status}; autosell check unwatched:{getattr(exc, 'reason_code', type(exc).__name__)}"
         # RB2'' (Thomas 2026-10-26): a new automatic candidate pick, or a manual one that stopped trading — counts.
         if result.get("candidate_alert"):
             token, text = result["candidate_alert"]

@@ -47,7 +47,7 @@ from ..filelock import locked
 from ..paths import repo_root as _repo_root
 from . import allocation, binance_wallet, cash_flows, classification, combined, disclosure, overseas_gain, rebalance
 from . import candidates as candidates_mod
-from . import unit_authority, unit_shadow
+from . import autosell_check, unit_authority, unit_shadow
 from .board import aggregate_view, render_view
 from .toss_account import MARKET_OVERSEAS, TossHoldingsFeed, read_holdings, select_holdings_feed
 
@@ -73,6 +73,8 @@ TOSS_JUDGED_BY = cash_flows.JUDGED_BY
 TOSS_DIAGNOSIS_DAYS = cash_flows.DIAGNOSIS_DAYS
 # What the snapshot's `unit_shadow.state` may hold, handed out on the same rule (H6B_UNIT_SHADOW S5).
 UNIT_SHADOW_STATES = unit_shadow.STATES
+# The words the last sell check may hold (holdings_status v1.4, Thomas 2026-12-28).
+SELL_CHECK_STATES = autosell_check.CHECK_STATES
 
 HOLDINGS_SNAPSHOT_MISSING = "HOLDINGS_SNAPSHOT_MISSING"
 HOLDINGS_SNAPSHOT_UNREADABLE = "HOLDINGS_SNAPSHOT_UNREADABLE"
@@ -564,6 +566,36 @@ def refresh_autosell_proposal(*, now: str, root: Path | None = None) -> dict[str
     return {"status": status, "alert": autosell.proposal_notice(state_dir(root))}
 
 
+def watch_autosell_check(*, word: str | None, error: str | None, now: str, root: Path | None = None) -> dict[str, Any]:
+    """Where this month's sell check stands after the fire (Thomas 2026-12-28), run on every fire: one whose refresh
+    failed never reached the check, and that is a stop too. ``word`` is :func:`refresh_autosell_proposal`'s status
+    or None when it was not reached. With the sell gate closed it reads and writes nothing. Returns ``blocked`` (the
+    word, or None) and, until marked told, the notice of a check blocked past a trading day."""
+    from . import autosell, toss_orders
+
+    feed = _feed()
+    if not isinstance(feed, TossHoldingsFeed) or not toss_orders.select_sell_orders(feed).enabled:
+        return {"blocked": None, "alert": None}
+    state = autosell.watch_check(feed, state_dir(root), now=now, word=word, error=error,
+                                 check_day=_first_weekday(overseas_gain.kst_day(now)[:7]))
+    return {"blocked": state if state in autosell_check.CHECK_BLOCKED else None,
+            "alert": autosell_check.check_notice(state_dir(root))}
+
+
+def mark_autosell_check_told(month: str, *, root: Path | None = None) -> None:
+    autosell_check.mark_check_told(state_dir(root), month)
+
+
+def _stored_sell_check(root: Path | None) -> dict[str, Any] | None:
+    """The last fire's words, or None when there are none. An unreadable file is an empty block, which the door's
+    projection reports as UNKNOWN; it never sinks the snapshot read. It reads no draft and loads no order module:
+    the door's process calls this."""
+    try:
+        return autosell_check.read_check(state_dir(root)) or None
+    except ToolError:
+        return {}
+
+
 def approve_autosell(*, now: str, root: Path | None = None) -> dict[str, Any]:
     """G6-sell: turn the shown sell draft into Thomas's scenario (``holdings_board --autosell-approve``, his
     terminal), checked against the last fire's positions."""
@@ -792,8 +824,9 @@ def _overseas_gain_for(estimate: Mapping[str, Any] | None, *, now: str) -> tuple
 
 
 def load_snapshot_status(*, now: str, root: Path | None = None) -> dict[str, Any]:
-    """The stored snapshot's freshness and its ``cash_flows`` block, for a door that projects them (the Claude
-    door's ``holdings_status``). Renders nothing, so a block the board would choke on cannot sink this read.
+    """The stored snapshot's freshness, its ``cash_flows`` block and the last sell check's words, for a door that
+    projects them (the Claude door's ``holdings_status``). Renders nothing, so a block the board would choke on
+    cannot sink this read.
     An unreadable snapshot raises, exactly as :func:`load_holdings_view` does."""
     body = _read_json(snapshot_path(root))
     if body is None:
@@ -801,7 +834,8 @@ def load_snapshot_status(*, now: str, root: Path | None = None) -> dict[str, Any
     age = _age_seconds(body.get("as_of"), now)
     return {"available": True, "as_of": body.get("as_of"), "age_seconds": age,
             "stale": age is None or age > STALE_AFTER_SECONDS, "partial": body.get("partial"),
-            "cash_flows": body.get("cash_flows"), "unit_shadow": body.get("unit_shadow")}
+            "cash_flows": body.get("cash_flows"), "unit_shadow": body.get("unit_shadow"),
+            "sell_check": _stored_sell_check(root)}
 
 
 def load_holdings_view(*, now: str, root: Path | None = None) -> tuple[str, dict[str, Any]]:

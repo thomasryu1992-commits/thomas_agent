@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -92,7 +94,8 @@ def test_the_schema_refuses_a_field_outside_the_contract():
                                                           store_reads._settlement_schema(
                                                               holdings_store.SETTLEMENT_REASONS,
                                                               holdings_store.TOSS_JUDGED_BY,
-                                                              holdings_store.TOSS_DIAGNOSIS_DAYS)))
+                                                              holdings_store.TOSS_DIAGNOSIS_DAYS),
+                                                          holdings_store.SELL_CHECK_STATES))
     assert exc.value.reason_code == "REPLY_SCHEMA_INVALID"
 
 
@@ -100,8 +103,28 @@ def test_the_claude_door_answers_it_through_the_contract(tmp_path):
     (tmp_path / "governance").mkdir()
     shutil.copy(REPO / "governance" / "GOVERNANCE_POLICY.yaml", tmp_path / "governance" / "GOVERNANCE_POLICY.yaml")
     _snapshot(tmp_path)
+    # v1.4 (Thomas 2026-12-28): the sell check's own file, and never the LOCAL_ONLY draft beside it.
+    state = holdings_store.state_dir(tmp_path)
+    (state / "holdings_autosell_check.json").write_text(json.dumps(
+        {"month": "2026-10", "state": "error", "looked_at": NOW, "blocked_since": "2026-10-26", "error": "LEAK_CODE",
+         "told_month": None}), encoding="utf-8")
+    (state / "holdings_autosell_proposal.json").write_text("{not json LEAK", encoding="utf-8")
     reply = read_bridge.apply_read({"command": "holdings_status"}, control_store=ControlStore(tmp_path),
                                    ledger=LedgerStore(tmp_path), now=NOW, repo_root=tmp_path,
                                    schedules=ScheduleStore(tmp_path), profile=CLAUDE)
     assert reply["ok"] is True and reply["data"]["h6"]["open_exceptions"] == 1
+    assert reply["data"]["sell_check"] == {"state": "error", "month": "2026-10", "looked_at": NOW,
+                                           "blocked_since": "2026-10-26"}
     assert "LEAK" not in json.dumps(reply, ensure_ascii=False)
+
+
+def test_the_doors_read_loads_no_module_that_places_an_order(tmp_path):
+    """The bridge process is the one Claude drives: the sell check's word reaches it without the order path."""
+    _snapshot(tmp_path)
+    code = ("import sys; from pathlib import Path; from runtime.mvp_runtime import store_reads; "
+            f"out = store_reads.read_holdings_status(now={NOW!r}, repo_root=Path({str(tmp_path)!r}), projection='v1'); "
+            "assert out['data']['available']; "
+            "print(sorted(m for m in sys.modules if m.rpartition('.')[2] in "
+            "('autosell', 'autoinvest', 'autoinvest_proposal', 'toss_orders')))")
+    done = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip() == "[]", done.stdout + done.stderr
