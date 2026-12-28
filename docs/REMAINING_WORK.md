@@ -52,8 +52,8 @@ as of 2026-11-04. No section was re-surveyed, so a section's own text is still a
 >     4. A sale whose settlement date moves amends the windows that recorded it (#1400).
 >     The transaction-list settlement path has not seen a real sell yet.
 >   - The unit shadow has run since 2026-11-08 03:33Z. H6c was asked and decided on 2026-12-23, every item as
->     recommended (`H6C_UNIT_AUTHORITY_V0.1.md`), and is built (`holdings/unit_authority.py`). What is left is
->     Thomas's: the deploy, then the one-time switch command at his terminal. Until then the raw total judges.
+>     recommended (`H6C_UNIT_AUTHORITY_V0.1.md`), and is built (`holdings/unit_authority.py`). Thomas deployed it and
+>     switched it on 2026-12-24; the drawdown has been judged by NAV per unit since the 05:33Z fire.
 >   - Toss deposits and withdrawals in quiet windows are closed by rule: `quiet_window` v1 (#1315), v2 (#1339) and
 >     v3 (#1346, small inflows as interest) (`HOLDINGS_STATUS_READ_AND_AUTO_FLOWS_V0.1.md`).
 > - **Toss orders and rebalancing:**
@@ -61,8 +61,9 @@ as of 2026-11-04. No section was re-surveyed, so a section's own text is still a
 >     confirms (#1329–#1331, #1333–#1335, live since 2026-10-27; `G6_BUY_CASH_AUTOINVEST_V0.1.md`).
 >   - The sell half is decided (`G6_SELL_REBALANCE_V0.1.md`, Thomas 2026-11-11, every item as recommended): domestic
 >     ETF sells only, from a scenario Thomas confirms, 500,000 KRW a day. The code is built behind a closed gate
->     (#1437, `MVP_TOSS_ORDERS=buy_sell`), deployed closed on 2026-11-11 (`candidate-1437`). Thomas turns it on after
->     H6c is decided.
+>     (#1437, `MVP_TOSS_ORDERS=buy_sell`), deployed closed on 2026-11-11 (`candidate-1437`). On 2026-12-24 Thomas
+>     decided to turn it on, with no policy version bump; he changes the env value himself, and the first fire on a
+>     trading day after that runs that month's check. Unverified until the first real sell: the packet's §6.
 >   - The rebalancing calculator is terminal-only and places no order. Every decided RB item is built (#1320, #1322, #1324, #1325, #1327,
 >     the step-4 loss offset #1348, the per-instrument tax kind #1353; `REBALANCING_PROPOSAL_V0.1.md`).
 > - **Blog department v0.2** (`BLOG_DEPARTMENT_V0.1.md`): P1–P7 are built as shadows beside the vault path (#1326,

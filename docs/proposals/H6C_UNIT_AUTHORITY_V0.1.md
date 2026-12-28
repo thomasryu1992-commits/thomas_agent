@@ -1,6 +1,6 @@
 # 결정 패킷 초안: H6c — unit 회계를 낙폭 판정의 권위로 넘기는가 (v0.1)
 
-**상태:** DECIDED 2026-12-23 — HQ1–HQ7을 물었고 Thomas가 모두 권고대로 정했다("기본값대로", 아래 결정 절). HQ5에는 보류 동안 하루 한 번 재알림을 더했다. 코드는 PR 하나로 지었다(`holdings/unit_authority.py`, §4a). **전환은 아직이다:** 배포한 뒤 Thomas가 터미널에서 전환 명령을 실행해야 판정이 바뀐다. 그전까지 판정, 알림, 고점 파일은 그대로다. G6-sell을 켜는 것은 이 결정에 들어 있지 않다.
+**상태:** DECIDED 2026-12-23 — HQ1–HQ7을 물었고 Thomas가 모두 권고대로 정했다("기본값대로", 아래 결정 절). HQ5에는 보류 동안 하루 한 번 재알림을 더했다. 코드는 PR 하나로 지었다(`holdings/unit_authority.py`, §4a). **2026-12-24 전환했다:** 배포(`candidate-1500`) 뒤 Thomas가 터미널에서 전환 명령을 실행했고, 05:33Z 실행부터 낙폭을 unit으로 판정한다(읽기 통로의 `h6c_askable`이 False, unit shadow는 running). G6-sell을 켜는 것은 이 결정에 들어 있지 않다.
 이전 상태 줄(2026-11-04, DRAFT): "H6c(G1d, unit 권위 전환)의 결정 패킷 초안이다. 지금 묻지 않는다. 도어의 `holdings_status`에 `h6c_askable`이 서면 HQ1–HQ7을 묻는다(HQ7은 2026-11-11에 더했다)."
 
 **대상:** `PORTFOLIO_CASH_FLOW_LEDGER_V0.1.md` §7의 4단계(H6c). H6b-shadow(3단계)는 `H6B_UNIT_SHADOW_V0.1.md`로 지어져 2026-10-28부터 돈다. 이 문서는 그 shadow가 계산하는 NAV/unit 낙폭을 판정에 쓸지, 쓴다면 어떻게 넘길지를 묻는다.
