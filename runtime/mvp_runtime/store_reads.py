@@ -676,8 +676,8 @@ def read_lane_digest(ledger: LedgerStore | None, argument: str | None, *, now: s
     }
 
 
-# --- reply contract v1.3 for holdings_status (HOLDINGS_STATUS_READ_AND_AUTO_FLOWS R1–R3, Thomas 2026-10-26;
-# H6B_UNIT_SHADOW S5, Thomas 2026-10-28; settlement diagnosis, Thomas 2026-11-07) ---
+# --- reply contract v1.4 for holdings_status (HOLDINGS_STATUS_READ_AND_AUTO_FLOWS R1–R3, Thomas 2026-10-26;
+# H6B_UNIT_SHADOW S5, Thomas 2026-10-28; settlement diagnosis, Thomas 2026-11-07; sell check, 2026-12-28) ---
 #
 # The §4.19.2 v1 (freshness only) plus the H6 readiness checks by name and state, the open-exception count,
 # the shadow progress and what the Toss check still needs. Rebuilt from a closed allowlist over the stored
@@ -687,6 +687,8 @@ def read_lane_digest(ledger: LedgerStore | None, argument: str | None, *, now: s
 # v1.3 adds ``h6.settlement``: why the Toss check's settlement day is not clean yet — the semantics epoch,
 # which judge decides it, and per KST day the window counts, ``clean`` and closed reason codes. No order
 # hash, window time, residual or amount (§2.1b).
+# v1.4 adds ``sell_check``: the month, one closed word for where its sell check stands, when a fire last looked and
+# the day it has been blocked since — never the plan's reason, an error code, a holding or an amount (§2.1c).
 # ``holdings`` is a domain package, so it is imported here, at the read, never at module level
 # (tests/test_mvp_runtime_domain_isolation.py).
 
@@ -695,6 +697,7 @@ _HOLDINGS_MISSING = "HOLDINGS_SNAPSHOT_MISSING"
 
 
 _KST_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+_KST_MONTH = re.compile(r"^\d{4}-\d{2}\Z")
 
 
 def _settlement_schema(reasons: tuple[str, ...], judges: tuple[str, ...], max_days: int) -> dict[str, Any]:
@@ -747,7 +750,8 @@ def _project_settlement(raw: Mapping[str, Any], reasons: tuple[str, ...], judges
 
 
 def _holdings_schema(checks: tuple[str, ...], statuses: tuple[str, ...], needs: tuple[str, ...],
-                     shadow_states: tuple[str, ...], settlement: dict[str, Any]) -> dict[str, Any]:
+                     shadow_states: tuple[str, ...], settlement: dict[str, Any],
+                     sell_states: tuple[str, ...]) -> dict[str, Any]:
     state = {"enum": [*statuses, "UNKNOWN"]}
     h6 = {"type": "object", "additionalProperties": False,
           "required": ["ready", "checks", "open_exceptions"],
@@ -766,28 +770,32 @@ def _holdings_schema(checks: tuple[str, ...], statuses: tuple[str, ...], needs: 
               "properties": {"state": {"enum": [*shadow_states, "UNKNOWN"]}, "days": _NUMBER_SCHEMA,
                              "deposits": count, "withdrawals": count, "held": count,
                              "h6c_askable": {"type": "boolean"}}}
+    sell = {"type": "object", "additionalProperties": False, "required": ["state"],
+            "properties": {"state": {"enum": [*sell_states, "UNKNOWN"]},
+                           "month": {"type": "string", "pattern": _KST_MONTH.pattern}, "looked_at": _TIME_SCHEMA,
+                           "blocked_since": {"type": "string", "pattern": _KST_DAY.pattern}}}
     return {"type": "object", "additionalProperties": False, "required": ["available", "as_of", "projection"],
             "properties": {
                 "available": {"type": "boolean"},
                 "reason_code": {"enum": [_HOLDINGS_MISSING]},
                 "snapshot_as_of": _TIME_SCHEMA, "age_seconds": _NUMBER_SCHEMA,
                 "stale": {"type": "boolean"}, "partial": {"type": "boolean"},
-                "h6": h6, "unit_shadow": shadow, "as_of": _TIME_SCHEMA,
+                "h6": h6, "unit_shadow": shadow, "sell_check": sell, "as_of": _TIME_SCHEMA,
                 "projection": {"enum": [PROJECTION_V1, PROJECTION_PARTIAL]},
             }}
 
 
 def project_holdings_status(view: Any, *, now: str) -> dict[str, Any]:
-    """``holdings.store.load_holdings_view``'s data as the v1.3 contract. Refused whole on a schema defect."""
+    """``holdings.store.load_holdings_view``'s data as the v1.4 contract. Refused whole on a schema defect."""
     from .holdings import store as holdings_store         # domain package: at the read, never at import
 
     checks_known, statuses, needs_known = (holdings_store.READINESS_CHECKS, holdings_store.READINESS_STATUSES,
                                            holdings_store.TOSS_NEEDS)
-    shadow_states = holdings_store.UNIT_SHADOW_STATES
+    shadow_states, sell_states = holdings_store.UNIT_SHADOW_STATES, holdings_store.SELL_CHECK_STATES
     reasons, judges, max_days = (holdings_store.SETTLEMENT_REASONS, holdings_store.TOSS_JUDGED_BY,
                                  holdings_store.TOSS_DIAGNOSIS_DAYS)
     schema = _holdings_schema(checks_known, statuses, needs_known, shadow_states,
-                              _settlement_schema(reasons, judges, max_days))
+                              _settlement_schema(reasons, judges, max_days), sell_states)
     partial = False
     if not isinstance(view, Mapping) or view.get("available") is not True:
         missing = isinstance(view, Mapping) and view.get("reason_code") == _HOLDINGS_MISSING
@@ -866,6 +874,21 @@ def project_holdings_status(view: Any, *, now: str) -> dict[str, Any]:
         data["unit_shadow"] = shadow
     elif raw_shadow is not None:
         partial = True
+    raw_sell = view.get("sell_check")
+    if isinstance(raw_sell, Mapping):
+        word = raw_sell.get("state")
+        known = isinstance(word, str) and word in sell_states
+        sell_check: dict[str, Any] = {"state": word if known else "UNKNOWN"}
+        partial = partial or not known
+        for name, pattern in (("month", _KST_MONTH), ("looked_at", _ISO), ("blocked_since", _KST_DAY)):
+            value = raw_sell.get(name)
+            if isinstance(value, str) and pattern.match(value):
+                sell_check[name] = value
+            elif value is not None:
+                partial = True
+        data["sell_check"] = sell_check
+    elif raw_sell is not None:
+        partial = True
     data["as_of"] = now
     data["projection"] = PROJECTION_PARTIAL if partial else PROJECTION_V1
     return _checked(data, schema)
@@ -908,6 +931,11 @@ def read_holdings_status(*, now: str, repo_root: Path | None, projection: str) -
                      + (f"  {shadow['days']} days" if "days" in shadow else "")
                      + f"  deposits {shadow.get('deposits', 0)} / withdrawals {shadow.get('withdrawals', 0)}"
                      + f"  held {shadow.get('held', 0)}  H6c askable: {'yes' if shadow['h6c_askable'] else 'no'}")
+    sell = data.get("sell_check")
+    if sell is not None:
+        lines.append(f"sell check: {sell.get('month', '?')}  {sell['state']}"
+                     + (f"  blocked since {sell['blocked_since']}" if "blocked_since" in sell else "")
+                     + f"  (looked {sell.get('looked_at', '?')})")
     return {"reply": "\n".join(lines), "action": "HOLDINGS_STATUS_READ", "data": data}
 
 

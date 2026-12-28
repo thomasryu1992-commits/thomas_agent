@@ -12,12 +12,13 @@ import urllib.parse
 import pytest
 
 from runtime.mvp_runtime import operator as operator_mod
-from runtime.mvp_runtime import scheduler
+from runtime.mvp_runtime import scheduler, store_reads
 from runtime.mvp_runtime.errors import OperatorBlocked, SafetyGateBlocked, ToolError
 from runtime.mvp_runtime.holdings import allocation as al
 from runtime.mvp_runtime.holdings import autoinvest as ai
 from runtime.mvp_runtime.holdings import autoinvest_proposal as ap
 from runtime.mvp_runtime.holdings import autosell as sell
+from runtime.mvp_runtime.holdings import autosell_check as sell_check
 from runtime.mvp_runtime.holdings import classification, rebalance, store, toss_account, toss_orders
 
 DOM, KR3, US10, GOLD, WORLD = ("toss:domestic:069500", "toss:domestic:114260", "toss:domestic:308620",
@@ -812,6 +813,243 @@ def test_a_failing_sell_step_does_not_stop_the_fire(monkeypatch, tmp_path):
     monkeypatch.setattr(store, "refresh_autosell_proposal", boom)
     status = _fire(tmp_path)
     assert "autosell error:BOOM" in status and "autosell proposal error:BOOM" in status
+
+
+# --- the monthly check, watched (Thomas 2026-12-28) -----------------------------------------------------------------
+
+# January 2027: the 1st is a holiday on a Friday, the first trading day is Monday the 4th.
+JAN = {day: f"2027-01-{day:02d}T01:00:00Z" for day in range(1, 7)}
+
+
+def _calendar_feed(closed=("2027-01-01",), fail=False):
+    feed = _store_feed()
+    asked = []
+
+    def day(date, **_):
+        asked.append(date)
+        if fail:
+            raise ToolError("PROVIDER_UNAVAILABLE", "down")
+        regular = None if date in closed else {"startTime": "09:00:00", "endTime": "15:30:00"}
+        return {"date": date, "integrated": {"regularMarket": regular} if regular else None}
+
+    feed.kr_market_day, feed.asked = day, asked
+    return feed
+
+
+def _watch(monkeypatch, tmp_path, at, word, error=None, feed=None, gate="buy_sell"):
+    the_feed = feed or _calendar_feed()
+    monkeypatch.setattr(store, "_feed", lambda: the_feed)
+    _gate(monkeypatch, gate)
+    return store.watch_autosell_check(word=word, error=error, now=at, root=tmp_path)
+
+
+def test_a_check_blocked_over_a_holiday_and_a_weekend_is_silent_until_a_trading_day_has_passed(monkeypatch, tmp_path):
+    for day in (1, 2, 3, 4):
+        assert _watch(monkeypatch, tmp_path, JAN[day], "plan_refused") == {"blocked": "plan_refused", "alert": None}
+    assert sell_check.read_check(store.state_dir(tmp_path))["blocked_since"] == "2027-01-04"
+    month, text = _watch(monkeypatch, tmp_path, JAN[5], "plan_refused")["alert"]
+    assert month == "2027-01" and "2027-01-04부터" in text and "--rebalance" in text
+    # Offered until it is delivered, then once a month.
+    assert _watch(monkeypatch, tmp_path, JAN[5], "plan_refused")["alert"] is not None
+    store.mark_autosell_check_told(month, root=tmp_path)
+    assert _watch(monkeypatch, tmp_path, JAN[6], "error", "X")["alert"] is None
+    assert _watch(monkeypatch, tmp_path, "2027-02-01T01:00:00Z", "plan_refused")["alert"] is None
+    assert _watch(monkeypatch, tmp_path, "2027-02-02T01:00:00Z", "plan_refused")["alert"][0] == "2027-02"
+
+
+def test_a_friday_block_is_told_on_monday_not_over_the_weekend(monkeypatch, tmp_path):
+    for at in ("2027-01-08T01:00:00Z", "2027-01-09T01:00:00Z", "2027-01-10T01:00:00Z"):
+        assert _watch(monkeypatch, tmp_path, at, "plan_refused")["alert"] is None
+    assert _watch(monkeypatch, tmp_path, "2027-01-11T01:00:00Z", "plan_refused")["alert"] is not None
+
+
+@pytest.mark.parametrize(("word", "error", "state", "said"), [
+    ("plan_refused", None, "plan_refused", "자산 자료가"),
+    ("classification_unreadable", None, "classification_unreadable", "종목 분류 파일"),
+    (None, None, "not_run", "갱신이 끝나지 않아"),
+    (None, "PROVIDER_UNAVAILABLE", "error", "PROVIDER_UNAVAILABLE"),
+    ("a_word_no_one_listed", None, "error", "점검 중 오류"),
+])
+def test_each_way_a_check_stops_is_told_with_its_reason(monkeypatch, tmp_path, word, error, state, said):
+    assert _watch(monkeypatch, tmp_path, JAN[4], word, error)["blocked"] == state
+    assert said in _watch(monkeypatch, tmp_path, JAN[5], word, error)["alert"][1]
+
+
+def test_an_error_text_that_is_not_a_code_never_reaches_the_message(monkeypatch, tmp_path):
+    for day in (4, 5):
+        result = _watch(monkeypatch, tmp_path, JAN[day], None, "411060 480,000")
+    assert "411060" not in result["alert"][1] and "480" not in result["alert"][1]
+
+
+@pytest.mark.parametrize("word", ["before_check_day", "not_trading_day", "scenario_active"])
+def test_the_months_normal_waits_are_never_told_and_end_a_block(monkeypatch, tmp_path, word):
+    _watch(monkeypatch, tmp_path, JAN[4], "plan_refused")
+    assert _watch(monkeypatch, tmp_path, JAN[5], word) == {"blocked": None, "alert": None}
+    assert _watch(monkeypatch, tmp_path, JAN[6], "plan_refused")["alert"] is None      # the count starts again
+
+
+def test_a_calendar_that_does_not_answer_still_lets_the_stop_be_told(monkeypatch, tmp_path):
+    down = _calendar_feed(fail=True)
+    assert _watch(monkeypatch, tmp_path, JAN[4], None, feed=down)["alert"] is None
+    assert _watch(monkeypatch, tmp_path, JAN[5], None, feed=down)["alert"] is not None
+
+
+def test_the_calendar_is_asked_once_a_day_and_only_while_blocked(monkeypatch, tmp_path):
+    feed = _calendar_feed()
+    _watch(monkeypatch, tmp_path, JAN[4], "scenario_active", feed=feed)
+    assert feed.asked == []
+    for at in (JAN[4], "2027-01-04T02:00:00Z", "2027-01-04T03:00:00Z"):
+        assert _watch(monkeypatch, tmp_path, at, "plan_refused", feed=feed)["alert"] is None      # one day, one look
+    assert feed.asked == ["2027-01-04"]
+
+
+def test_a_notice_not_delivered_on_friday_is_still_offered_on_saturday(monkeypatch, tmp_path):
+    for at in ("2027-01-07T01:00:00Z", "2027-01-08T01:00:00Z"):
+        _watch(monkeypatch, tmp_path, at, "plan_refused")
+    assert _watch(monkeypatch, tmp_path, "2027-01-09T01:00:00Z", "plan_refused")["alert"] is not None
+
+
+def test_a_fire_that_reaches_nothing_before_the_check_day_is_no_stop(monkeypatch, tmp_path):
+    assert _watch(monkeypatch, tmp_path, WEEKEND, None)["blocked"] is None
+
+
+@pytest.mark.parametrize("gate", [None, "buy_only"])
+def test_a_closed_gate_is_not_watched(monkeypatch, tmp_path, gate):
+    assert _watch(monkeypatch, tmp_path, JAN[4], "off", gate=gate) == {"blocked": None, "alert": None}
+    assert not store.state_dir(tmp_path).exists()
+
+
+def test_the_verdict_stands_whatever_a_later_fire_reached(monkeypatch, tmp_path):
+    state = _fire_files(tmp_path)
+    monkeypatch.setattr(store, "_feed", _store_feed)
+    _gate(monkeypatch, "buy_sell")
+    word = store.refresh_autosell_proposal(now=OPEN, root=tmp_path)["status"]
+    for later in (word, "checked_this_month", "scenario_active", None):
+        assert store.watch_autosell_check(word=later, error=None, now=NEXT_DAY, root=tmp_path)["blocked"] is None
+        assert sell_check.read_check(state)["state"] == "drafted"
+
+
+def test_every_word_the_check_answers_is_one_the_door_knows(monkeypatch, tmp_path):
+    """Drives each path, so a word added to one side alone fails here."""
+    seen = set()
+
+    def look(name, now=OPEN, feed=None, **files):
+        root = tmp_path / name
+        _fire_files(root, now=files.pop("as_of", now), **files)
+        the_feed = feed or _store_feed()
+        monkeypatch.setattr(store, "_feed", lambda: the_feed)
+        _gate(monkeypatch, "buy_sell")
+        word = store.refresh_autosell_proposal(now=now, root=root)["status"]
+        store.watch_autosell_check(word=word, error=None, now=now, root=root)
+        seen.add(sell_check.read_check(store.state_dir(root))["state"])
+        return root
+
+    look("drafted")
+    look("not_due", classes=AT_TARGET, held=[])
+    look("nothing", classes={**AT_TARGET, al.COIN: 1_500_000.0}, held=[])
+    look("weekend", now=WEEKEND)
+    look("holiday", now=JAN[1], feed=_calendar_feed())
+    look("stale", as_of="2026-11-30T12:00:00Z")
+    unreadable = tmp_path / "unreadable"
+    _fire_files(unreadable)
+    classification.path(store.state_dir(unreadable)).write_text("{", encoding="utf-8")
+    look("unreadable")
+    assert seen == {"drafted", "not_due", "nothing_to_sell", "before_check_day", "not_trading_day", "plan_refused",
+                    "classification_unreadable"}
+    assert seen | {"scenario_active", "not_run", "error"} == set(store.SELL_CHECK_STATES)
+
+
+def _door(tmp_path, now):
+    return store_reads.project_holdings_status(store.load_snapshot_status(now=now, root=tmp_path), now=now)
+
+
+def test_the_door_reads_the_word_and_the_dates_and_nothing_else(monkeypatch, tmp_path):
+    _watch(monkeypatch, tmp_path, JAN[4], "plan_refused")
+    store.snapshot_path(tmp_path).write_text(json.dumps({"as_of": JAN[4]}), encoding="utf-8")
+    data = _door(tmp_path, JAN[4])
+    assert data["sell_check"] == {"state": "plan_refused", "month": "2027-01", "looked_at": JAN[4],
+                                  "blocked_since": "2027-01-04"}
+    assert data["projection"] == store_reads.PROJECTION_V1
+    reply = store_reads.read_holdings_status(now=JAN[4], repo_root=tmp_path, projection="v1")["reply"]
+    assert "sell check: 2027-01  plan_refused  blocked since 2027-01-04" in reply
+    path = sell_check.check_path(store.state_dir(tmp_path))
+    path.write_text(json.dumps({"state": GOLD, "month": "2027-01 480000", "looked_at": JAN[4], "error": "LEAK",
+                                "est_krw": 480_000, "reason": "LEAK"}), encoding="utf-8")
+    leaked = _door(tmp_path, JAN[4])
+    assert leaked["sell_check"] == {"state": "UNKNOWN", "looked_at": JAN[4]}
+    assert leaked["projection"] == store_reads.PROJECTION_PARTIAL
+    path.write_text("{", encoding="utf-8")
+    assert _door(tmp_path, JAN[4])["sell_check"] == {"state": "UNKNOWN"}
+    # The next fire writes an unreadable file whole again.
+    assert _watch(monkeypatch, tmp_path, JAN[4], "plan_refused")["blocked"] == "plan_refused"
+    path.unlink()
+    absent = _door(tmp_path, JAN[4])
+    assert "sell_check" not in absent and absent["projection"] == store_reads.PROJECTION_V1
+
+
+def _quiet_fire(monkeypatch, tmp_path, refreshed):
+    monkeypatch.setattr(store, "refresh", lambda **_kw: {"status": refreshed, "alert": None})
+    monkeypatch.setattr(store, "blocked_check", lambda **_kw: {})
+    monkeypatch.setattr(store, "run_autoinvest", lambda **_kw: {"status": "none", "alert": None})
+    monkeypatch.setattr(store, "refresh_autoinvest_proposal", lambda **_kw: {"status": "x", "alert": None})
+    feed = _calendar_feed()
+    monkeypatch.setattr(store, "_feed", lambda: feed)
+    _gate(monkeypatch, "buy_sell")
+    monkeypatch.setattr(operator_mod, "select_operator_channel", lambda **_kw: "channel")
+
+
+def _fire_at(tmp_path, at):
+    schedule = scheduler.Schedule(schedule_id="schedule_holdings_test", kind=scheduler.KIND_HOLDINGS, request="",
+                                  interval_seconds=3600, enabled=True, created_by="test", created_at=at,
+                                  next_run_at=at)
+    return scheduler._execute(schedule, now=at, ledger=None, working_memory=None, programization=None,
+                              repo_root=tmp_path, executor=lambda **_: {})
+
+
+def test_a_refresh_that_never_lands_is_told_too_and_marked_only_after_delivery(monkeypatch, tmp_path):
+    _quiet_fire(monkeypatch, tmp_path, "holdings snapshot: not persisted (OSError)")
+    sent = []
+
+    def down(channel, text, **_kw):
+        raise OperatorBlocked("CHANNEL_DOWN", "down")
+
+    monkeypatch.setattr(operator_mod, "notify_operator", down)
+    assert _fire_at(tmp_path, JAN[4]).endswith("autosell check blocked:not_run")
+    assert "autosell check not sent:CHANNEL_DOWN" in _fire_at(tmp_path, JAN[5])
+    monkeypatch.setattr(operator_mod, "notify_operator", lambda channel, text, **_kw: sent.append(text))
+    assert "autosell check told" in _fire_at(tmp_path, JAN[5])
+    assert "told" not in _fire_at(tmp_path, JAN[6]) and len(sent) == 1
+
+
+def test_an_error_in_the_check_is_carried_to_the_watch_and_a_later_marks_failure_is_not(monkeypatch, tmp_path):
+    _quiet_fire(monkeypatch, tmp_path, "holdings snapshot: refreshed")
+    monkeypatch.setattr(operator_mod, "notify_operator", lambda channel, text, **_kw: None)
+    monkeypatch.setattr(store, "run_autosell", lambda **_kw: {"status": "none", "alert": None})
+    seen = []
+    monkeypatch.setattr(store, "watch_autosell_check",
+                        lambda *, word, error, **_kw: seen.append((word, error)) or {"blocked": None, "alert": None})
+
+    def boom(*_a, **_kw):
+        raise ToolError("BOOM", "x")
+
+    monkeypatch.setattr(store, "refresh_autosell_proposal", boom)
+    _fire_at(tmp_path, JAN[4])
+    monkeypatch.setattr(store, "refresh_autosell_proposal", lambda **_kw: {"status": "drafted", "alert": ("t", "x")})
+    monkeypatch.setattr(store, "mark_sell_proposal_told", boom)
+    _fire_at(tmp_path, JAN[4])
+    assert seen == [(None, "BOOM"), ("drafted", None)]
+    monkeypatch.setattr(store, "watch_autosell_check", boom)
+    assert "autosell check unwatched:BOOM" in _fire_at(tmp_path, JAN[4])
+
+
+def test_the_terminal_names_the_month_of_the_verdict_and_what_blocks_the_new_one(monkeypatch, tmp_path):
+    state = store.state_dir(tmp_path)
+    assert sell.render(state)[1] == "proposal    : none (no check yet)"
+    _refresh(state, plan=_plan(AT_TARGET, []))
+    assert sell.render(state)[1] == "proposal    : none (2026-12 check: not_due)"
+    _watch(monkeypatch, tmp_path, JAN[4], "plan_refused")
+    assert sell.render(state)[1] == ("proposal    : none (2026-12 check: not_due; 2027-01 check blocked: "
+                                     "plan_refused)")
 
 
 # --- Thomas's terminal ----------------------------------------------------------------------------------------------

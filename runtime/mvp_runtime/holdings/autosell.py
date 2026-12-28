@@ -11,6 +11,8 @@ code. It is the sell half of G6 and mirrors G6-buy (``autoinvest.py``) line for 
 - :func:`refresh` is the fire's half of drafting. Once a month, on the first trading day from the monthly check
   day (RB5) on, it reads the plan's verdict. Only a verdict consumes the month: a closed gate, a refused plan, a
   closed market day or a failed read leave it for the next fire.
+- :func:`watch_check` records, every fire, where the month's check stands. A month still blocked at a fire on a
+  later trading day is told once (``autosell_check.check_notice``); before 2026-12-28 it stayed silent.
 - :func:`approve` is the terminal's half (``holdings_board --autosell-approve``): Thomas sees the table and types
   ``y``. The draft is checked against the last fire's positions, so nothing more than is held can be approved.
 - :func:`run` is the fire's half of placing.
@@ -29,7 +31,7 @@ code. It is the sell half of G6 and mirrors G6-buy (``autoinvest.py``) line for 
 The three files name instruments and amounts, so they are LOCAL_ONLY: the draft ``holdings_autosell_proposal.json``,
 the scenario ``holdings_autosell.json`` and the append-only journal ``holdings_autosell_journal.jsonl``. The
 journal is its own file because the buy path reads every row of the buy journal as a buy. A Telegram line carries
-counts and state only (H3).
+counts and state only (H3). ``holdings_autosell_check.json`` holds words and dates only.
 
 Read off Toss's spec 1.2.28 (2026-11-11): the order book names its bid side ``bids`` (required, highest first);
 an order is refused while the same symbol has a pending order the other way (``opposite-pending-order-exists``).
@@ -43,7 +45,7 @@ import json
 import math
 import os
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -53,6 +55,10 @@ from .. import timeutil
 from ..errors import ToolError
 from ..filelock import locked
 from . import autoinvest, rebalance
+from .autosell_check import (AUTOSELL_REFUSED, CHECK_BLOCKED, CHECK_ERROR, CHECK_NOT_RUN, CHECK_WAITING, ERROR_CODE,
+                             last_check, write_check)
+from .autosell_check import read_file as _read_file
+from .autosell_check import write_file as _write_file
 from .toss_orders import OrderRejected, OrderUnknown
 
 SCENARIO_FILENAME = "holdings_autosell.json"
@@ -60,7 +66,6 @@ JOURNAL_FILENAME = "holdings_autosell_journal.jsonl"
 PROPOSAL_FILENAME = "holdings_autosell_proposal.json"
 RECORD_TYPE = "holdings_autosell.v1"
 PROPOSAL_RECORD_TYPE = "holdings_autosell_proposal.v1"
-AUTOSELL_REFUSED = "HOLDINGS_AUTOSELL_REFUSED"
 
 DAILY_SELL_CAP_KRW = 500_000       # SQ4: 50만 원 a KST day, apart from the buy cap
 HEADROOM = 0.03                    # the draft leaves this much under the cap for a price that rose since the fire
@@ -88,24 +93,6 @@ def journal_path(state_dir: Path) -> Path:
 
 def proposal_path(state_dir: Path) -> Path:
     return state_dir / PROPOSAL_FILENAME
-
-
-def _read_file(target: Path) -> dict[str, Any]:
-    if not target.exists():
-        return {}
-    try:
-        body = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise ToolError(AUTOSELL_REFUSED, f"{target.name} does not parse") from None
-    return body if isinstance(body, dict) else {}
-
-
-def _write_file(target: Path, body: Mapping[str, Any], record_type: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps({**body, "record_type": record_type}, ensure_ascii=False, sort_keys=True, indent=1),
-                   encoding="utf-8")
-    tmp.replace(target)
 
 
 def _read(state_dir: Path) -> dict[str, Any]:
@@ -279,6 +266,57 @@ def mark_proposal_told(state_dir: Path, token: str, *, now: str) -> None:
         _write_proposal(state_dir, body)
 
 
+# --- the monthly check, watched (Thomas 2026-12-28; its words and file are ``autosell_check``) ---------------------
+
+def _trading_day(feed: Any, today: str, known: Any) -> bool:
+    """Whether the domestic market opens today, asked once a day; a weekend is not asked."""
+    if isinstance(known, Mapping) and known.get("date") == today:
+        return known.get("open") is True
+    if date.fromisoformat(today).weekday() >= 5:
+        return False
+    return autoinvest._session(feed.kr_market_day(today), today) is not None
+
+
+def watch_check(feed: Any, state_dir: Path, *, now: str, check_day: str, word: str | None,
+                error: str | None = None) -> str:
+    """Record where this month's check stands after a fire and return that word. ``word`` is what :func:`refresh`
+    (or the store above it) answered, None when the fire never reached it; ``error`` the code it raised.
+
+    A blocked month keeps ``blocked_since``, the first trading day it was found blocked on, and is ``overdue`` at a
+    fire on a later trading day. Any other word clears both. It decides nothing about the check itself."""
+    today = autoinvest._kst(now).date().isoformat()
+    month = today[:7]
+    before = last_check(state_dir)
+    try:
+        proposal = read_proposal(state_dir)
+    except ToolError:
+        proposal = {}                                  # the check itself failed on it, and ``word`` says so
+    if today < check_day:
+        state = "before_check_day"
+    elif proposal.get("checked_month") == month:
+        state = str(proposal.get("verdict"))
+    elif word in CHECK_WAITING:
+        state = str(word)
+    elif word is None and error is None:
+        state = CHECK_NOT_RUN
+    else:
+        state = word if word in CHECK_BLOCKED else CHECK_ERROR
+    body: dict[str, Any] = {"month": month, "state": state, "looked_at": now, "told_month": before.get("told_month")}
+    if state in CHECK_BLOCKED:
+        since = before.get("blocked_since") if before.get("month") == month else None
+        calendar = before.get("calendar")
+        try:
+            is_open = _trading_day(feed, today, calendar)
+            body["calendar"] = {"date": today, "open": is_open}
+        except Exception:  # noqa: BLE001 — a Toss that answers nothing may itself be what holds the check
+            is_open = True
+        body["overdue"] = bool(before.get("overdue") and since) or bool(is_open and since and since < today)
+        body["blocked_since"] = since or (today if is_open else None)
+        body["error"] = error if state == CHECK_ERROR and error and ERROR_CODE.match(error) else None
+    write_check(state_dir, body)
+    return state
+
+
 # --- Thomas's terminal ------------------------------------------------------------------------------------------
 
 _KIND_TEXT = {rebalance.TAX_FREE: "tax-free", rebalance.TAXED_DIVIDEND: "taxed 15.4% (dividend income)"}
@@ -289,7 +327,12 @@ def render(state_dir: Path) -> list[str]:
     body = read_proposal(state_dir)
     lines = ["AUTOSELL PROPOSAL - terminal only; do not paste into a chat, a model prompt or a channel"]
     if not body.get("items"):
-        return lines + [f"proposal    : none (this month's check: {body.get('verdict') or 'not yet'})"]
+        # The verdict names its month: before this month's check the file still holds the last one.
+        last = f"{body['checked_month']} check: {body.get('verdict')}" if body.get("checked_month") else "no check yet"
+        look = last_check(state_dir)
+        if look.get("state") in CHECK_BLOCKED:
+            last += f"; {look.get('month')} check blocked: {look['state']}"
+        return lines + [f"proposal    : none ({last})"]
     lines.append(f"proposal    : {body['proposal_id']} made {body['made_at']} (plan of {body.get('plan_as_of')})")
     for item in body["items"]:
         lines.append(f"  {item['instrument']:22} {item.get('name') or '':24} SELL x{item['quantity']} @ "
