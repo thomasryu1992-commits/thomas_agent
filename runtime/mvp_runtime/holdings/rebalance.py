@@ -79,7 +79,7 @@ def tax_kind(position: Position, overrides: Mapping[str, str] | None = None) -> 
         return TAX_FREE
     if position.market == "domestic":
         return TAXED_DIVIDEND
-    return TAX_FREE        # BTC spot: no tax on a 2026 sale (§8.5); the year rule is the caller's to apply
+    return TAX_FREE        # BTC spot: no tax on a sale before 2029-01-01 (§8.5); nothing applies a year rule yet
 
 
 @dataclass
